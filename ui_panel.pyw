@@ -238,9 +238,24 @@ class Console:
                 self._wait_and_open(0)
 
     def open_ui(self):
-        import webbrowser
-        webbrowser.open("http://127.0.0.1:7860")
-        self._write("已開啟生圖介面（請到瀏覽器操作）。")
+        url = "http://127.0.0.1:7860"
+        if not port_up(7860):
+            self.msg.config(fg=RED)
+            self._write("生圖介面尚未啟動，請先按「開始生圖」。")
+            return
+        try:
+            import webbrowser
+            opened = webbrowser.open(url)
+        except Exception as e:
+            self.msg.config(fg=RED)
+            self._write("開啟瀏覽器失敗：%s。請手動開啟 %s" % (e, url))
+            return
+        if opened:
+            self.msg.config(fg="#aae6aa")
+            self._write("已開啟生圖介面（請到瀏覽器操作）。")
+        else:
+            self.msg.config(fg=RED)
+            self._write("無法開啟瀏覽器，請手動開啟 %s" % url)
 
 
 def set_window_icon(root):

@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import webbrowser
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("ui_panel_mod", os.path.join(ROOT, "ui_panel.pyw"))
@@ -73,5 +74,71 @@ check("tkinter 控制台對失敗結果加註「操作失敗」", "操作失敗�
 check("tkinter 控制台完成後重新讀取實際狀態", "self.refresh_status()" in pyw)
 check("WinForms 控制台對失敗結果加註「操作失敗」", "操作失敗：" in ps1)
 check("WinForms 控制台統一設定成功/失敗訊息", "Set-ActionMessage" in ps1)
+
+
+# ── 開啟介面：服務狀態檢查與瀏覽器結果回報（不開真實瀏覽器）──────────────
+class FakeMsg:
+    def __init__(self):
+        self.fg = None
+
+    def config(self, **kw):
+        if "fg" in kw:
+            self.fg = kw["fg"]
+
+
+class FakePanel:
+    def __init__(self):
+        self.msg = FakeMsg()
+        self.written = []
+
+    def _write(self, text):
+        self.written.append(text)
+
+    @property
+    def text(self):
+        return "\n".join(self.written)
+
+
+def run_open_ui(port_up_result, browser_result=True, browser_error=None):
+    fake = FakePanel()
+    calls = []
+    original_port_up = panel.port_up
+    original_open = webbrowser.open
+
+    def fake_open(url):
+        calls.append(url)
+        if browser_error is not None:
+            raise browser_error
+        return browser_result
+
+    panel.port_up = lambda port: port_up_result
+    webbrowser.open = fake_open
+    try:
+        panel.Console.open_ui(fake)
+    finally:
+        panel.port_up = original_port_up
+        webbrowser.open = original_open
+    return fake, calls
+
+
+fake, calls = run_open_ui(False)
+check("7860 未啟動不呼叫瀏覽器", calls == [], repr(calls))
+check("7860 未啟動提示先開始生圖",
+      "尚未啟動" in fake.text and "開始生圖" in fake.text, repr(fake.text))
+check("7860 未啟動不顯示成功訊息", "已開啟" not in fake.text, repr(fake.text))
+
+fake, calls = run_open_ui(True, browser_result=True)
+check("7860 已啟動才呼叫瀏覽器", calls == ["http://127.0.0.1:7860"], repr(calls))
+check("瀏覽器回傳成功才顯示已開啟", "已開啟" in fake.text, repr(fake.text))
+
+fake, calls = run_open_ui(True, browser_result=False)
+check("瀏覽器回傳失敗不顯示成功", "已開啟" not in fake.text, repr(fake.text))
+check("瀏覽器回傳失敗顯示可手動開啟的網址",
+      "無法開啟瀏覽器" in fake.text and "http://127.0.0.1:7860" in fake.text, repr(fake.text))
+
+fake, calls = run_open_ui(True, browser_error=RuntimeError("no browser"))
+check("瀏覽器例外不造成 UI 崩潰且顯示錯誤",
+      "開啟瀏覽器失敗" in fake.text and "no browser" in fake.text, repr(fake.text))
+check("瀏覽器例外仍提供手動網址", "http://127.0.0.1:7860" in fake.text, repr(fake.text))
 
 print("\n%d tests passed" % passed)
