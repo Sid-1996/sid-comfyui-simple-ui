@@ -98,4 +98,32 @@ test("quality whitelist is exact and general styles remain selectable", () => {
   for (const word of ["detailed", "anime coloring", "cel shading", "watercolor_(medium)"]) assert.equal(P.isQualityWord(word), false, word);
 });
 
+test("LoRA author suggestions never enter Prompt; personal triggers follow autoTrigger", () => {
+  const author = { local: { groups: [["SECRET_AUTHOR_WORD"]] },
+                   civitai: { versionId: 1, groups: [["another_author_word"]] } };
+  const base = {
+    name: "chars/a.safetensors", personalTriggers: ["Mine", "Shared"], autoTrigger: true,
+    authorSuggestions: author, triggers: ["should_not_be_used"]
+  };
+  const off = P.derivePromptModel({ sel: [], extra: "", loras: [
+    { ...base, name: "chars/off.safetensors", autoTrigger: false }
+  ] }, { Dict });
+  const offResult = P.compose(off);
+  assert.ok(!offResult.pos.includes("Mine"), "autoTrigger false 不注入有效 Prompt");
+  assert.ok(!offResult.pos.includes("SECRET_AUTHOR_WORD"));
+  assert.deepEqual(Array.from(offResult.effective, x => x.token), []);
+
+  const on = P.derivePromptModel({ sel: [], extra: "", loras: [
+    base,
+    { ...base, name: "chars/b.safetensors", personalTriggers: ["shared", "B"] },
+    { ...base, name: "chars/c.safetensors", personalTriggers: [], enabled: false }
+  ] }, { Dict });
+  const onResult = P.compose(on);
+  assert.deepEqual(Array.from(onResult.effective, x => x.token), ["Mine", "Shared", "B"],
+    "多 LoRA 去重並保留第一次出現順序");
+  assert.ok(!onResult.pos.includes("SECRET_AUTHOR_WORD"), "作者建議 metadata 不可直接注入");
+  assert.ok(!onResult.pos.includes("another_author_word"));
+  assert.ok(!onResult.pos.includes("should_not_be_used"), "舊 triggers 欄位不可覆蓋個人詞");
+});
+
 console.log(`\n${passed} prompt core tests passed`);

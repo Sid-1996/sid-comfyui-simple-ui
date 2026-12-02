@@ -20,7 +20,8 @@ return { LORA_DEFAULT_WEIGHT, LORA_UI_MIN, LORA_UI_MAX, LORA_LIMIT,
   loraParseItems, loraParseState, loraSerialize, loraFind, loraSet, loraRemove,
   loraEnabled, loraSnapshot, loraTokensFromSnapshot, loraApplyToWorkflow, wf,
   loraCleanTriggerList, loraNormGroups, loraCivitaiGroups, loraFingerprint, loraAuthorDefault,
-  loraParseAuthor, loraSuggestionCount, loraReminderState, loraAddPlan };`)();
+  loraParseAuthor, loraSuggestionCount, loraUnaddedSuggestions,
+  loraUnaddedSuggestionCount, loraReminderState, loraAddPlan };`)();
 
 let passed = 0;
 function test(name, fn) {
@@ -341,14 +342,79 @@ test("22 快照只帶個人 noTriggerNeeded；作者建議永不進 Prompt", () 
   assert.deepEqual(L.loraTokensFromSnapshot(snap), ["mine"], "只有個人詞會注入");
 });
 
-test("23 提醒狀態：已確認 / 關閉自動 / 有建議 / 完全沒有", () => {
-  assert.equal(L.loraReminderState({ noTriggerNeeded: true }, 0), "none");
-  assert.equal(L.loraReminderState({ triggers: ["m"], autoTrigger: false }, 0), "autoOff");
-  assert.equal(L.loraReminderState({ triggers: ["m"], autoTrigger: true }, 2), "hasSuggestions");
-  assert.equal(L.loraReminderState({ triggers: ["m"], autoTrigger: true }, 0), "none");
-  assert.equal(L.loraReminderState({ triggers: [], noTriggerNeeded: false }, 0), "missing");
-  assert.equal(L.loraReminderState({ triggers: [], noTriggerNeeded: false }, 3), "hasSuggestions");
-  assert.equal(L.loraReminderState({ enabled: false }, 0), "none");
+function reminderItem(triggers, groups, extra) {
+  return Object.assign({
+    name: "a.safetensors", enabled: true, autoTrigger: true, triggers,
+    authorSuggestions: { local: { groups }, civitai: { groups: [] } }
+  }, extra || {});
+}
+
+test("23 提醒狀態：依『尚未加入的建議詞』判斷，全部加入後消失", () => {
+  assert.equal(L.loraReminderState(reminderItem([], [["alpha"]], { noTriggerNeeded: true })), "none");
+  assert.equal(L.loraReminderState(reminderItem(["alpha"], [["alpha"]], { noTriggerNeeded: true, autoTrigger: false })), "none",
+    "noTriggerNeeded 優先於 autoOff");
+  assert.equal(L.loraReminderState(reminderItem(["alpha"], [["alpha"]], { autoTrigger: false })), "autoOff",
+    "全部建議已加入且 autoTrigger 關閉 → 獨立 autoOff，不是尚未加入");
+  assert.equal(L.loraReminderState(reminderItem([], [["alpha"]], { autoTrigger: false })), "hasSuggestions");
+  assert.equal(L.loraReminderState(reminderItem(["alpha"], [["alpha", "beta"]], { autoTrigger: false })), "hasSuggestions",
+    "autoTrigger 關閉且已有部分個人詞，仍有未加入建議 → 必須提醒尚未加入，不可被 autoOff 掩蓋");
+  assert.equal(L.loraReminderState(reminderItem(["mine"], [["alpha", "beta"]])), "hasSuggestions");
+  assert.equal(L.loraReminderState(reminderItem(["alpha"], [["alpha", "beta"]])), "hasSuggestions");
+  assert.equal(L.loraReminderState(reminderItem(["alpha", "beta"], [["alpha", "beta"]], { autoTrigger: true })), "none",
+    "autoTrigger 開啟且全部加入 → none");
+  assert.equal(L.loraReminderState(reminderItem(["alpha", "beta"], [["alpha", "beta"]])), "none",
+    "全部加入後不可再提醒尚未加入");
+  assert.equal(L.loraReminderState(reminderItem([], [])), "missing");
+  assert.equal(L.loraReminderState(reminderItem([], [["alpha"]], { enabled: false })), "none");
+});
+
+test("26 未加入數量：跨來源重複、大小寫、底線空白與個人詞都只算一次", () => {
+  const it = reminderItem(["mine"], [["Miku", "hatsune miku"], ["miku"]], {
+    authorSuggestions: {
+      local: { groups: [["Miku", "hatsune miku"], ["miku"]] },
+      civitai: { versionId: 1, groups: [[" MIKU ", "amora"], ["AMORA"]] }
+    }
+  });
+  assert.equal(L.loraSuggestionCount(it), 6, "原始建議總數（僅供對照）");
+  assert.equal(L.loraUnaddedSuggestionCount(it), 3, "正規化去重後：miku / hatsune miku / amora");
+
+  const partial = reminderItem(["mine", " MIKU "], [], {
+    authorSuggestions: it.authorSuggestions
+  });
+  assert.equal(L.loraUnaddedSuggestionCount(partial), 2, "大小寫不同的個人詞也要扣除");
+
+  const more = reminderItem(["mine", "miku", "amora"], [], {
+    authorSuggestions: it.authorSuggestions
+  });
+  assert.equal(L.loraUnaddedSuggestionCount(more), 1);
+  const all = reminderItem(["mine", "miku", "amora", "hatsune_miku"], [], {
+    authorSuggestions: it.authorSuggestions
+  });
+  assert.equal(L.loraUnaddedSuggestionCount(all), 0, "底線／空白視為同一詞");
+  assert.equal(L.loraReminderState(all), "none");
+});
+
+test("27 未加入計算不修改原始建議與個人詞順序", () => {
+  const sugg = { local: { groups: [["A"]] }, civitai: { groups: [["A"], ["B"]] } };
+  const triggers = ["z", "a"];
+  const it = { name: "a.safetensors", triggers, authorSuggestions: sugg };
+  const before = JSON.stringify({ sugg, triggers });
+  assert.equal(L.loraUnaddedSuggestionCount(it), 1, "A 已加入，只剩 B");
+  assert.equal(JSON.stringify({ sugg, triggers }), before, "不可改動任何原始資料");
+  assert.deepEqual(it.triggers, ["z", "a"], "個人詞順序不可變");
+});
+
+test("28 加入建議不自動打開 autoTrigger；快照保留個人詞，注入依開關", () => {
+  let items = L.loraParseItems({ items: [{ name: "a.safetensors", triggers: [], autoTrigger: false,
+    authorSuggestions: { local: { groups: [["x"]] }, civitai: { groups: [["y"]] } } }] });
+  const plan = L.loraAddPlan(items[0].triggers, ["x", "y"]);
+  items = L.loraSet(items, "a.safetensors", { triggers: plan.next, noTriggerNeeded: false });
+  assert.equal(items[0].autoTrigger, false, "autoTrigger 使用者設定不可被加入動作改動");
+  assert.deepEqual(L.loraUnaddedSuggestions(items[0]), []);
+  assert.equal(L.loraReminderState(items[0]), "autoOff", "不顯示尚未加入，改顯示 autoOff");
+  assert.deepEqual(L.loraTokensFromSnapshot(L.loraSnapshot(items)), [], "關閉時不注入");
+  const on = L.loraSet(items, "a.safetensors", { autoTrigger: true });
+  assert.deepEqual(L.loraTokensFromSnapshot(L.loraSnapshot(on)), ["x", "y"], "開啟後依既有規則注入");
 });
 
 test("24 loraSet 局部更新：改作者建議不會清掉個人欄位", () => {

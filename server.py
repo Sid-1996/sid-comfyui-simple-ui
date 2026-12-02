@@ -21,6 +21,7 @@ import select
 import shlex
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# ComfyUI embedded Python 的 ._pth 不會把腳本所在目錄放進 sys.path，
+# 因此明確加入本檔目錄，才能匯入同目錄的本地模組（不依賴 PYTHONPATH 或系統 Python）。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import history_db
 from ctypes import wintypes
 from decimal import Decimal, InvalidOperation
 
@@ -107,6 +114,14 @@ DATA_DIR = _user_data_dir()
 _LOG_DIR, _LOG_DIR_ERROR = _parse_dir_override(
     os.environ.get("SIMPLE_UI_LOG_DIR", ""), "SIMPLE_UI_LOG_DIR")
 LOG_DIR = _LOG_DIR or os.path.join(DATA_DIR, "logs")
+
+# ── 完整歷史資料庫（SQLite 單一真相；born in main()，import 時不建立檔案）──────
+_HISTORY_DB_OVERRIDE, _HISTORY_DB_OVERRIDE_ERROR = _parse_dir_override(
+    os.environ.get("SIMPLE_UI_HISTORY_DB", ""), "SIMPLE_UI_HISTORY_DB")
+HISTORY_DB_PATH = _HISTORY_DB_OVERRIDE or os.path.join(DATA_DIR, "history.sqlite3")
+_HISTORY_BACKUP_DIR, _ = _parse_dir_override(
+    os.environ.get("SIMPLE_UI_HISTORY_BACKUP_DIR", ""), "SIMPLE_UI_HISTORY_BACKUP_DIR")
+HISTORY_BACKUP_DIR = _HISTORY_BACKUP_DIR or os.path.join(DATA_DIR, "history_backups")
 
 
 # ── Civitai Personal API Key：Windows DPAPI（CurrentUser）──────────────
@@ -684,6 +699,128 @@ def fetch_lora_meta(name, base=None):
     if meta is None:
         return None, "NO_METADATA", 404
     return meta, "", 200
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _lora_bridge_lookup(name):
+    """只向本機 ComfyUI bridge 查 live folder_paths；絕對路徑不回傳瀏覽器。"""
+    url = COMFY + "/simpleui/lora-path?" + urllib.parse.urlencode({"name": name})
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/json", "X-Sid-SimpleUI-Bridge": "1",
+        "User-Agent": "SidSimpleUIBridge/1"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=5) as response:
+            raw = response.read(128 * 1024)
+    except urllib.error.HTTPError as exc:
+        return None, "HTTP_%d" % exc.code
+    except Exception:
+        return None, "UNREACHABLE"
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return None, "BAD_JSON"
+    return (obj, "") if isinstance(obj, dict) else (None, "BAD_JSON")
+
+
+def _path_has_reparse_component(path):
+    """拒絕路徑任一層是 symlink/junction/reparse point。"""
+    absolute = os.path.abspath(path)
+    drive, tail = os.path.splitdrive(absolute)
+    current = drive + os.sep if drive else os.sep
+    for part in (p for p in tail.split(os.sep) if p):
+        current = os.path.join(current, part)
+        try:
+            st = os.lstat(current)
+        except OSError:
+            return True
+        attrs = getattr(st, "st_file_attributes", 0)
+        if stat.S_ISLNK(st.st_mode) or (attrs & 0x400):
+            return True
+    return False
+
+
+def _validate_live_lora_path(name, info):
+    """驗證 bridge 回傳的路徑、唯一性、根目錄邊界與檔案型別。"""
+    if not isinstance(info, dict) or info.get("ok") is not True:
+        return None, "BRIDGE_INVALID"
+    if info.get("candidate_count") != 1:
+        return None, "LORA_PATH_AMBIGUOUS"
+    path, root = info.get("path"), info.get("root")
+    if not isinstance(path, str) or not isinstance(root, str):
+        return None, "LORA_PATH_INVALID"
+    if not os.path.isabs(path) or not os.path.isabs(root):
+        return None, "LORA_PATH_INVALID"
+    if not _lora_name_ok(name):
+        return None, "LORA_NAME_INVALID"
+    rel = name.replace("\\", os.sep).replace("/", os.sep)
+    if any(part in ("", ".", "..") or ":" in part for part in rel.split(os.sep)):
+        return None, "LORA_NAME_INVALID"
+    try:
+        root_abs = os.path.abspath(root)
+        path_abs = os.path.abspath(path)
+        expected = os.path.abspath(os.path.join(root_abs, rel))
+        if os.path.normcase(path_abs) != os.path.normcase(expected):
+            return None, "LORA_PATH_MISMATCH"
+        root_real = os.path.normcase(os.path.realpath(root_abs))
+        path_real = os.path.normcase(os.path.realpath(path_abs))
+        if os.path.commonpath([root_real, path_real]) != root_real or path_real == root_real:
+            return None, "LORA_PATH_ESCAPE"
+        if _path_has_reparse_component(root_abs) or _path_has_reparse_component(path_abs):
+            return None, "LORA_REPARSE_POINT"
+        root_stat = os.stat(root_abs)
+        file_stat = os.lstat(path_abs)
+        if not stat.S_ISDIR(root_stat.st_mode) or not stat.S_ISREG(file_stat.st_mode):
+            return None, "LORA_FILE_TYPE"
+        if not os.path.isfile(path_abs) or not path_abs.lower().endswith(LORA_EXT):
+            return None, "LORA_FILE_TYPE"
+        return path_abs, ""
+    except (OSError, ValueError, TypeError):
+        return None, "LORA_PATH_INVALID"
+
+
+def _shell_recycle(path):
+    """使用 Windows Shell FO_DELETE + FOF_ALLOWUNDO；絕不退回永久刪除。"""
+    if os.name != "nt" or not hasattr(ctypes, "WinDLL"):
+        return False, "此功能只支援 Windows 資源回收筒。"
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND),
+            ("wFunc", ctypes.c_uint),
+            ("pFrom", ctypes.c_wchar_p),
+            ("pTo", ctypes.c_wchar_p),
+            ("fFlags", ctypes.c_ushort),
+            ("fAnyOperationsAborted", wintypes.BOOL),
+            ("hNameMappings", ctypes.c_void_p),
+            ("lpszProgressTitle", ctypes.c_wchar_p),
+        ]
+
+    try:
+        source = ctypes.create_unicode_buffer(path + "\0")
+        operation = SHFILEOPSTRUCTW()
+        operation.hwnd = None
+        operation.wFunc = 3  # FO_DELETE
+        operation.pFrom = ctypes.cast(source, ctypes.c_wchar_p)
+        operation.pTo = None
+        operation.fFlags = 0x0004 | 0x0010 | 0x0040 | 0x0400  # FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI
+        operation.fAnyOperationsAborted = False
+        operation.hNameMappings = None
+        operation.lpszProgressTitle = None
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.SHFileOperationW.restype = ctypes.c_int
+        result = shell32.SHFileOperationW(ctypes.byref(operation))
+        if result != 0 or operation.fAnyOperationsAborted:
+            return False, "Windows 資源回收筒未能完成這次操作（錯誤碼 %d）。" % result
+        if os.path.lexists(path):
+            return False, "Windows 沒有完成移動，原始模型仍保留。"
+        return True, ""
+    except Exception:
+        return False, "Windows 資源回收筒操作失敗，原始模型未確認移動。"
 
 
 # ── LoRA 探索中心：Civitai 公開搜尋（唯讀，全部由後端代發）──────────
@@ -1788,10 +1925,261 @@ class H(http.server.BaseHTTPRequestHandler):
         except Exception:
             pass  # 診斷不得影響生成流程
 
+    # ── 完整歷史資料庫（SQLite 單一真相）──────────────────────────
+    def _history_guard(self):
+        """寫入類路由沿用 /api/output-dir 的同源守衛。"""
+        if self.headers.get("X-SimpleUI") != "1":
+            return self._json(403, {"ok": False, "code": "FORBIDDEN",
+                                    "error": "無效的請求來源"})
+        origin = self.headers.get("Origin")
+        if origin:
+            port = self.server.server_address[1]
+            allowed = {"http://127.0.0.1:%d" % port, "http://localhost:%d" % port}
+            if origin not in allowed:
+                return self._json(403, {"ok": False, "code": "FORBIDDEN",
+                                        "error": "無效的請求來源"})
+        return None
+
+    def _history_conn(self):
+        """只在 DB 已由 main() 建立時開連線；隔離測試可覆寫 HISTORY_DB_PATH。"""
+        if not os.path.isfile(HISTORY_DB_PATH):
+            return None
+        return history_db.open_db(HISTORY_DB_PATH)
+
+    def _history_unavailable(self):
+        return self._json(503, {"ok": False, "code": "HISTORY_NOT_READY",
+                                "error": "歷史資料庫尚未建立，請重新啟動生圖介面；舊歷史仍在瀏覽器裡。"})
+
+    def _history_error(self, exc):
+        code = getattr(exc, "code", "HISTORY_ERROR")
+        status = {
+            "IMAGE_NOT_FOUND": 404, "ROOT_NOT_FOUND": 404, "PATH_INVALID": 400,
+            "PATH_ESCAPE": 403, "ROOT_UNAUTHORIZED": 403, "TYPE_NOT_ALLOWED": 400,
+            "IMAGE_MISSING": 404, "USER_META_INVALID": 400, "VERSION_CONFLICT": 409,
+            "STATUS_INVALID": 400, "LEGACY_INVALID": 400, "GENERATION_ID_INVALID": 400,
+            "IMAGES_INVALID": 400, "ROOT_INVALID": 400,
+        }.get(code, 500)
+        return self._json(status, {"ok": False, "code": code,
+                                   "error": getattr(exc, "message", str(exc))})
+
+    def _history_body(self, cap=2_000_000):
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        if n > cap:
+            self._drain(n)
+            return None, self._json(413, {"ok": False, "code": "TOO_LARGE", "error": "請求太大"})
+        try:
+            return json.loads(self.rfile.read(n) or b"{}"), None
+        except Exception:
+            return None, self._json(400, {"ok": False, "code": "BAD_JSON", "error": "請求格式錯誤"})
+
+    def _history_candidates(self, conn):
+        """候選來源：Simple UI OUTPUT_DIR 與啟動指令的 --output-directory。
+        兩者都只是候選，一律不自動授權；已運行的外部 ComfyUI 也必須使用者確認。"""
+        candidates = []
+        seen = set()
+        def add(path, source, why):
+            if not path or not isinstance(path, str):
+                return
+            try:
+                root = history_db.add_root(conn, path, source, why, True)
+            except (history_db.HistoryDBError, OSError):
+                return
+            if root["path"] not in seen:
+                seen.add(root["path"])
+                candidates.append(root)
+        add(OUTPUT_DIR, "ui_output", "Simple UI 輸出資料夾（僅供參考）")
+        # 只有明確寫在啟動指令裡的 --output-directory 才加為候選；不碰 ComfyUI 行程
+        try:
+            toks = list(COMFY_LAUNCH or [])
+            for i, tok in enumerate(toks):
+                if tok == "--output-directory" and i + 1 < len(toks):
+                    add(toks[i + 1], "ui_output", "啟動指令的輸出資料夾（僅供參考）")
+        except Exception:
+            pass
+        return candidates
+
+    def _history_route_get(self, path):
+        conn = self._history_conn()
+        if conn is None:
+            return self._history_unavailable()
+        try:
+            if path == "/api/history/status":
+                return self._json(200, history_db.history_status(conn))
+            if path == "/api/history/roots":
+                self._history_candidates(conn)
+                return self._json(200, {"ok": True, "roots": history_db.list_roots(conn)})
+            if path.startswith("/api/history/image/"):
+                image_id = path[len("/api/history/image/"):]
+                data, mime, row = history_db.read_image_bytes(conn, image_id)
+                return self._send(200, data, mime, {
+                    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+            m = re.match(r"^/api/history/([^/]+)$", path)
+            if m:
+                detail = history_db.get_image_detail(conn, m.group(1))
+                if not detail:
+                    return self._json(404, {"ok": False, "code": "IMAGE_NOT_FOUND",
+                                            "error": "找不到這筆歷史圖片"})
+                return self._json(200, {"ok": True, "item": detail})
+            if path == "/api/history":
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                limit = q.get("limit", ["30"])[0]
+                cursor = q.get("cursor", [None])[0]
+                term = q.get("q", [""])[0]
+                fav = q.get("favorite", [None])[0]
+                fav = None if fav is None else str(fav).lower() in ("1", "true", "yes")
+                return self._json(200, {"ok": True, "history": history_db.list_images(
+                    conn, limit=limit, cursor=cursor, q=term, favorite=fav)})
+            return self._json(404, {"ok": False, "code": "NOT_FOUND", "error": " not found"})
+        except history_db.HistoryDBError as exc:
+            return self._history_error(exc)
+        except Exception as exc:
+            return self._json(500, {"ok": False, "code": "HISTORY_ERROR", "error": str(exc)})
+        finally:
+            conn.close()
+
+    def _history_route_post(self, path):
+        guard = self._history_guard()
+        if guard is not None:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if n:
+                self._drain(n)
+            return guard
+        conn = self._history_conn()
+        if conn is None:
+            return self._history_unavailable()
+        try:
+            if path == "/api/history/ingest":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                out = history_db.ingest(conn, data)
+                return self._json(200, {"ok": True, **out})
+            if path == "/api/history/retry":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                return self._json(200, {"ok": True,
+                                        "retry": history_db.retry_pending(
+                                            conn, (data or {}).get("generation_id"))})
+            if path == "/api/history/rescan":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                out = history_db.rescan(
+                    conn, (data or {}).get("root_id"),
+                    int((data or {}).get("batch") or 200),
+                    bool((data or {}).get("parseMetadata", True)))
+                return self._json(200, {"ok": True, "rescan": out})
+            if path == "/api/history/roots":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                root = history_db.add_root(
+                    conn, (data or {}).get("path"), (data or {}).get("source_type") or "user_added",
+                    (data or {}).get("display_name"), True)
+                return self._json(200, {"ok": True, "root": root})
+            if path == "/api/history/roots/confirm":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                root = history_db.confirm_root(conn, (data or {}).get("root_id"))
+                return self._json(200, {"ok": True, "root": root})
+            if path == "/api/history/user-meta":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                meta = history_db.set_user_meta(
+                    conn, (data or {}).get("image_id"), (data or {}).get("fields"),
+                    (data or {}).get("expectedVersion"))
+                return self._json(200, {"ok": True, "user_meta": meta})
+            if path == "/api/history/user-meta/reset":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                meta = history_db.reset_user_meta(conn, (data or {}).get("image_id"))
+                return self._json(200, {"ok": True, "user_meta": meta})
+            if path == "/api/history/migrate":
+                data, err = self._history_body()
+                if err is not None:
+                    return err
+                out = history_db.migrate_legacy(
+                    conn, (data or {}).get("items"), (data or {}).get("root_id"))
+                # 只有成功完成才寫 DB marker；失敗時不寫，下次可重試
+                history_db.set_app_state(conn, "history_migration", {
+                    "status": "done", "at": history_db.now_ms(),
+                    "migrated": out["migrated"], "pending": out["pending"]})
+                conn.commit()
+                return self._json(200, {"ok": True, "migration": out})
+            m = re.match(r"^/api/history/([^/]+)/remove$", path)
+            if m:
+                history_db.remove_image(conn, m.group(1))
+                return self._json(200, {"ok": True, "status": "removed"})
+            m = re.match(r"^/api/history/([^/]+)/delete$", path)
+            if m:
+                return self._history_delete(conn, m.group(1))
+            return self._json(404, {"ok": False, "code": "NOT_FOUND", "error": "not found"})
+        except history_db.HistoryDBError as exc:
+            return self._history_error(exc)
+        except Exception as exc:
+            return self._json(500, {"ok": False, "code": "HISTORY_ERROR", "error": str(exc)})
+        finally:
+            conn.close()
+
+    def _history_delete(self, conn, image_id):
+        """先確認 DB 紀錄的 root 就是目前 OUTPUT_DIR，才走既有 /api/delete 檢查。
+
+        _delete_file_core() 只認全域 OUTPUT_DIR；若 DB 紀錄來自另一個已確認 root，
+        相同相對路徑可能指向不同檔案，造成刪錯。這是額外的 root 身份檢查，
+        不取代也不削弱既有路徑邊界／ComfyUI SHA-256 比對。
+        """
+        row = conn.execute(
+            "SELECT i.rel_path, r.path_real, r.authorized, r.readable, r.delete_allowed, r.status "
+            "FROM images i JOIN history_roots r ON r.root_id=i.root_id "
+            "WHERE i.image_id=?", (image_id,)).fetchone()
+        if not row:
+            return self._json(404, {"ok": False, "code": "IMAGE_NOT_FOUND",
+                                    "error": "找不到這筆歷史圖片"})
+        out_dir = OUTPUT_DIR
+        if not out_dir or not isinstance(out_dir, str):
+            return self._json(409, {"ok": False, "code": "OUTPUT_DIR_UNSET",
+                                    "error": "尚未設定輸出資料夾，已取消刪圖；圖片與紀錄都還在。"})
+        # delete_allowed 是實體刪除的授權條件（add_root/confirm_root 依可寫性設定），
+        # 歷史刪除也必須遵守，不能只檢查 authorized/readable/status。
+        if not (row["authorized"] and row["readable"] and row["delete_allowed"] and
+                row["status"] == "active"):
+            return self._json(403, {"ok": False, "code": "ROOT_UNAUTHORIZED",
+                                    "error": "這張圖片的來源資料夾尚未授權刪除或不可用，已取消刪圖；圖片與紀錄都還在。"})
+        try:
+            # Windows 大小寫不敏感；normcase 同時處理大小寫與分隔符號差異
+            record_root = os.path.normcase(os.path.realpath(row["path_real"]))
+            output_root = os.path.normcase(os.path.realpath(out_dir))
+        except (OSError, ValueError, TypeError):
+            return self._json(400, {"ok": False, "code": "ROOT_UNVERIFIED",
+                                    "error": "無法確認資料夾實際位置，已取消刪圖；圖片與紀錄都還在。"})
+        if record_root != output_root:
+            return self._json(409, {"ok": False, "code": "ROOT_MISMATCH",
+                                    "error": "這張圖片的來源資料夾與目前輸出資料夾不同，為避免刪錯已取消；"
+                                             "圖片與紀錄都還在。"})
+
+        rel_path = str(row["rel_path"]).replace("\\", "/")
+        filename = rel_path.split("/")[-1]
+        subfolder = "/".join(rel_path.split("/")[:-1])
+        # 把 DB root 當預期值傳入；core 會在快照 OUTPUT_DIR 後再比對一次，
+        # 即使兩呼叫之間被其他請求改了 OUTPUT_DIR 也不會刪到別的資料夾。
+        code, obj = self._delete_file_core({
+            "filename": filename, "subfolder": subfolder, "type": "output"},
+            expected_root=record_root)
+        if code == 200 and obj.get("ok") and obj.get("status") in ("deleted", "already_gone"):
+            history_db.mark_deleted(conn, image_id)
+        return self._json(code, obj)
+
     # ── GET ────────────────────────────────────────────────
     def do_GET(self):
         if self.path.startswith("/ws"):
             return self._ws_tunnel()
+        # bridge 的回應含本機絕對路徑，只能由 server.py 後端取用，不經瀏覽器代理。
+        if self.path.split("?", 1)[0] == "/comfy/simpleui/lora-path":
+            return self._json(404, {"ok": False, "code": "NOT_FOUND", "error": "not found"})
         if self.path.startswith("/comfy/"):
             return self._proxy()
         if self.path == "/open-output":
@@ -1827,6 +2215,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json(405, {"error": "use POST"})
         if self.path == "/start-comfy":
             return self._json(405, {"error": "use POST"})
+        pg = self.path.split("?", 1)[0]
+        if pg == "/api/history" or pg.startswith("/api/history/"):
+            return self._history_route_get(pg)
         return self._static()
 
     # ── HEAD（給某些快取檢查用）────────────────────────────
@@ -1867,6 +2258,11 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._civitai_key_test()
         if self.path == "/api/civitai/key/remove":
             return self._civitai_key_remove()
+        if self.path == "/api/lora-recycle":
+            return self._lora_recycle()
+        pg = self.path.split("?", 1)[0]
+        if pg == "/api/history" or pg.startswith("/api/history/"):
+            return self._history_route_post(pg)
         return self._json(404, {"error": "not found"})
 
     # ── 由介面設定輸出資料夾（只接受同源請求）──────────────────
@@ -1924,6 +2320,49 @@ class H(http.server.BaseHTTPRequestHandler):
                 "error": "ComfyUI 回傳的 LoRA 清單格式不對，請稍後再試一次。"})
         loras = [{"name": n, "display": _lora_display(n), "sub": _lora_sub(n)} for n in names]
         return self._json(200, {"ok": True, "comfy": True, "count": len(loras), "loras": loras})
+
+    # ── 將 LoRA 移至 Windows 資源回收筒（只允許 UI 明確確認後呼叫）────
+    def _lora_recycle(self):
+        guard = self._history_guard()
+        if guard is not None:
+            return guard
+        data, error = self._history_body(8192)
+        if error is not None:
+            return error
+        name = data.get("name") if isinstance(data, dict) else None
+        if not _lora_name_ok(name):
+            return self._json(400, {"ok": False, "code": "LORA_NAME_INVALID",
+                                    "error": "LoRA 名稱不正確，請從清單重新選擇。"})
+        names, code = fetch_lora_list()
+        if code == "UNREACHABLE":
+            return self._json(503, {"ok": False, "code": "COMFY_OFFLINE",
+                                    "error": "ComfyUI 沒有連線，模型沒有移動。"})
+        if code:
+            return self._json(502, {"ok": False, "code": "LORA_LIST_ERROR",
+                                    "error": "無法確認目前的 LoRA 清單，模型沒有移動。"})
+        match = next((item for item in names if item.lower() == name.lower()), None)
+        if match is None:
+            return self._json(404, {"ok": False, "code": "LORA_NOT_FOUND",
+                                    "error": "這個 LoRA 已不在目前清單中，請先重新整理。"})
+        info, bridge_error = _lora_bridge_lookup(match)
+        if bridge_error or not info or info.get("ok") is not True:
+            return self._json(503, {"ok": False, "code": "LORA_BRIDGE_UNAVAILABLE",
+                                    "error": "無法取得 ComfyUI 正在使用的 LoRA 實際位置。請確認已安裝橋接並重新啟動 ComfyUI；模型沒有移動。"})
+        path, path_error = _validate_live_lora_path(match, info)
+        if path_error:
+            messages = {
+                "LORA_PATH_AMBIGUOUS": "不同 LoRA 資料夾有同名模型，為避免移錯檔案已取消。",
+                "LORA_PATH_ESCAPE": "模型位置不在 ComfyUI 回報的 LoRA 資料夾內，已取消。",
+                "LORA_REPARSE_POINT": "模型路徑包含連結或 junction，無法安全確認，已取消。",
+            }
+            return self._json(409, {"ok": False, "code": path_error,
+                                    "error": messages.get(path_error, "無法安全確認模型位置，已取消移動。")})
+        # 路徑只留在後端；不把絕對位置回傳給瀏覽器。
+        moved, recycle_error = _shell_recycle(path)
+        if not moved:
+            return self._json(500, {"ok": False, "code": "RECYCLE_FAILED",
+                                    "error": recycle_error or "移至資源回收筒失敗；請確認原始模型仍在。"})
+        return self._json(200, {"ok": True, "status": "recycled"})
 
     # ── 單一 LoRA 的 safetensors metadata（觸發詞、base model 等）────
     def _lora_meta(self):
@@ -2184,13 +2623,34 @@ class H(http.server.BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return self._json(400, {"ok": False, "code": "BAD_JSON", "error": "請求格式錯誤"})
+        code, obj = self._delete_file_core(data)
+        return self._json(code, obj)
 
-        out_dir = OUTPUT_DIR          # 快照，避免設定變更造成前後不一致
-        if not out_dir:
-            return self._json(409, {
+    def _delete_file_core(self, data, expected_root=None):
+        # 單一快照：後續 containment / /view / hash / recycle 全部用這一份
+        out_dir = OUTPUT_DIR
+        if not isinstance(out_dir, str) or not out_dir:
+            return 409, {
                 "ok": False, "code": "OUTPUT_DIR_UNSET",
                 "error": "尚未設定輸出資料夾，已取消刪圖。請在右欄「輸出設定」按「設定資料夾」，或於啟動前設定 COMFY_OUTPUT_DIR；圖片與紀錄都還在。"
-            })
+            }
+
+        # 歷史刪除專用：DB root 與「此刻」OUTPUT_DIR 快照必須一致。
+        # 這個檢查放在 _view_status / /view / hash / recycle 之前，封閉
+        # 「_history_delete() 比對完 → 另一請求改 OUTPUT_DIR → core 用新值刪除」的競態。
+        # 一般 /api/delete 不傳 expected_root，行為完全不變。
+        if expected_root is not None:
+            try:
+                snapshot_root = os.path.normcase(os.path.realpath(out_dir))
+                wanted_root = os.path.normcase(os.path.realpath(str(expected_root)))
+                verified = bool(snapshot_root and snapshot_root == wanted_root)
+            except (OSError, ValueError, TypeError):
+                verified = False
+            if not verified:
+                return 409, {
+                    "ok": False, "code": "ROOT_MISMATCH",
+                    "error": "輸出資料夾在確認後已變更，為避免刪錯已取消；圖片與紀錄都還在。請重新整理歷史後再試。"
+                }
 
         name = str(data.get("filename") or "").strip()
         sub = str(data.get("subfolder") or "").strip().replace("\\", "/").strip("/")
@@ -2198,11 +2658,11 @@ class H(http.server.BaseHTTPRequestHandler):
         if (not name or name in (".", "..") or
                 any(c in name for c in ("/", "\\", "\0", ":")) or
                 ".." in sub.split("/") or ":" in sub):
-            return self._json(400, {"ok": False, "code": "FORBIDDEN_PATH",
-                                    "error": "檔名或資料夾名稱不合法，已取消刪圖"})
+            return 400, {"ok": False, "code": "FORBIDDEN_PATH",
+                                    "error": "檔名或資料夾名稱不合法，已取消刪圖"}
         if typ != "output":
-            return self._json(400, {"ok": False, "code": "TYPE_NOT_ALLOWED",
-                                    "error": "只能刪除輸出類型的圖片，已取消刪圖"})
+            return 400, {"ok": False, "code": "TYPE_NOT_ALLOWED",
+                                    "error": "只能刪除輸出類型的圖片，已取消刪圖"}
 
         root = os.path.realpath(out_dir)
         try:
@@ -2211,52 +2671,52 @@ class H(http.server.BaseHTTPRequestHandler):
         except (ValueError, OSError):
             inside = False
         if not inside or path == root or os.path.isdir(path):
-            return self._json(400, {"ok": False, "code": "FORBIDDEN_PATH",
-                                    "error": "這個檔案不在允許的輸出資料夾內，已取消刪圖"})
+            return 400, {"ok": False, "code": "FORBIDDEN_PATH",
+                                    "error": "這個檔案不在允許的輸出資料夾內，已取消刪圖"}
 
         q = urllib.parse.urlencode({"filename": name, "subfolder": sub, "type": typ})
         state, headers, msg = self._view_status(q)
         if state in ("unreachable", "error"):
             code = "COMFY_UNREACHABLE" if state == "unreachable" else "VIEW_ERROR"
-            return self._json(502, {"ok": False, "code": code,
-                                    "error": (msg or "無法確認 ComfyUI 的圖片") + "，已取消刪圖；圖片與紀錄都還在。"})
+            return 502, {"ok": False, "code": code,
+                                    "error": (msg or "無法確認 ComfyUI 的圖片") + "，已取消刪圖；圖片與紀錄都還在。"}
 
         local_exists = os.path.isfile(path)
         if state == "missing":
             if local_exists:
-                return self._json(409, {"ok": False, "code": "PATH_MISMATCH",
-                                        "error": "ComfyUI 找不到這張圖，但本機輸出資料夾有同名檔案；為避免刪錯，已取消刪圖。"})
-            return self._json(200, {"ok": True, "status": "already_gone"})
+                return 409, {"ok": False, "code": "PATH_MISMATCH",
+                                        "error": "ComfyUI 找不到這張圖，但本機輸出資料夾有同名檔案；為避免刪錯，已取消刪圖。"}
+            return 200, {"ok": True, "status": "already_gone"}
 
         # state == "present"：取得 ComfyUI 實際圖片內容（串流 hash，不寫暫存檔）
         # 即使本機暫時找不到檔案也要問 GET，才能區分「ComfyUI 也沒有」與「路徑設錯」。
         try:
             with urllib.request.urlopen(COMFY + "/view?" + q, timeout=15) as r:
                 if not (200 <= r.status < 300):
-                    return self._json(502, {"ok": False, "code": "VIEW_ERROR",
-                                            "error": "ComfyUI /view 回應 HTTP %s，無法驗證圖片內容，已取消刪圖。" % r.status})
+                    return 502, {"ok": False, "code": "VIEW_ERROR",
+                                            "error": "ComfyUI /view 回應 HTTP %s，無法驗證圖片內容，已取消刪圖。" % r.status}
                 remote_hash, remote_bytes = self._hash_stream(r)
                 length = r.headers.get("Content-Length") if r.headers else None
         except urllib.error.HTTPError as e:
             if e.code in (404, 410):
                 if not os.path.isfile(path):
-                    return self._json(200, {"ok": True, "status": "already_gone"})
-                return self._json(409, {"ok": False, "code": "PATH_MISMATCH",
-                                        "error": "ComfyUI 取得圖片時回報找不到，但本機仍有同名檔案；已取消刪圖。"})
-            return self._json(502, {"ok": False, "code": "VIEW_ERROR",
-                                    "error": "ComfyUI /view 回應 HTTP %s，無法驗證圖片內容，已取消刪圖。" % e.code})
+                    return 200, {"ok": True, "status": "already_gone"}
+                return 409, {"ok": False, "code": "PATH_MISMATCH",
+                                        "error": "ComfyUI 取得圖片時回報找不到，但本機仍有同名檔案；已取消刪圖。"}
+            return 502, {"ok": False, "code": "VIEW_ERROR",
+                                    "error": "ComfyUI /view 回應 HTTP %s，無法驗證圖片內容，已取消刪圖。" % e.code}
         except Exception as e:
-            return self._json(502, {"ok": False, "code": "COMFY_UNREACHABLE",
-                                    "error": "取得 ComfyUI 圖片失敗：%s，已取消刪圖。" % e})
+            return 502, {"ok": False, "code": "COMFY_UNREACHABLE",
+                                    "error": "取得 ComfyUI 圖片失敗：%s，已取消刪圖。" % e}
 
         # Content-Length 只拿來檢查回應是否完整，不再當作內容相同的證據
         if length and str(length).isdigit() and int(length) != remote_bytes:
-            return self._json(502, {"ok": False, "code": "COMFY_UNREACHABLE",
-                                    "error": "ComfyUI 回傳的圖片不完整，無法驗證內容，已取消刪圖。"})
+            return 502, {"ok": False, "code": "COMFY_UNREACHABLE",
+                                    "error": "ComfyUI 回傳的圖片不完整，無法驗證內容，已取消刪圖。"}
 
         if not local_exists:
-            return self._json(409, {"ok": False, "code": "PATH_MISMATCH",
-                                    "error": "ComfyUI 仍有這張圖，但本機輸出資料夾找不到對應檔案，請檢查輸出資料夾設定是否正確；已取消刪圖。"})
+            return 409, {"ok": False, "code": "PATH_MISMATCH",
+                                    "error": "ComfyUI 仍有這張圖，但本機輸出資料夾找不到對應檔案，請檢查輸出資料夾設定是否正確；已取消刪圖。"}
 
         # 本機檔案：驗證前後都比對狀態，避免驗證期間被替換
         try:
@@ -2265,8 +2725,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 local_hash, _ = self._hash_stream(f)
             after = os.stat(path)
         except OSError as e:
-            return self._json(500, {"ok": False, "code": "FS_ERROR",
-                                    "error": "無法讀取本機圖片：%s，已取消刪圖。" % e})
+            return 500, {"ok": False, "code": "FS_ERROR",
+                                    "error": "無法讀取本機圖片：%s，已取消刪圖。" % e}
 
         def sig(st):
             return (st.st_ino, st.st_size, st.st_mtime_ns)
@@ -2277,20 +2737,21 @@ class H(http.server.BaseHTTPRequestHandler):
         except OSError:
             unchanged = False
         if not unchanged:
-            return self._json(409, {"ok": False, "code": "PATH_MISMATCH",
-                                    "error": "圖片在驗證期間被變動或路徑已改變，已取消刪圖；請再試一次。"})
+            return 409, {"ok": False, "code": "PATH_MISMATCH",
+                                    "error": "圖片在驗證期間被變動或路徑已改變，已取消刪圖；請再試一次。"}
 
         if local_hash != remote_hash:
-            return self._json(409, {"ok": False, "code": "PATH_MISMATCH",
-                                    "error": "本機圖片與 ComfyUI 回傳的內容不同（SHA-256 不一致），可能不是同一張，已取消刪圖。"})
+            return 409, {"ok": False, "code": "PATH_MISMATCH",
+                                    "error": "本機圖片與 ComfyUI 回傳的內容不同（SHA-256 不一致），可能不是同一張，已取消刪圖。"}
 
         if not recycle(path):
-            return self._json(500, {"ok": False, "code": "RECYCLE_FAILED",
-                                    "error": "無法把圖片移到資源回收筒（可能檔案被鎖住）；原始圖片與紀錄都保留。"})
+            return 500, {"ok": False, "code": "RECYCLE_FAILED",
+                                    "error": "無法把圖片移到資源回收筒（可能檔案被鎖住）；原始圖片與紀錄都保留。"}
         if os.path.exists(path):
-            return self._json(500, {"ok": False, "code": "DELETE_UNVERIFIED",
-                                    "error": "資源回收筒回報成功但檔案還在，無法確認刪除結果；原始圖片與紀錄都保留。"})
-        return self._json(200, {"ok": True, "status": "deleted", "recycled": True})
+            return 500, {"ok": False, "code": "DELETE_UNVERIFIED",
+                                    "error": "資源回收筒回報成功但檔案還在，無法確認刪除結果；原始圖片與紀錄都保留。"}
+        return 200, {"ok": True, "status": "deleted", "recycled": True}
+
 
     # ── 圖片反推（WD14 CPU Worker）─────────────────────────────
     def _drain(self, n, cap=64 * 1024 * 1024):
@@ -2593,6 +3054,13 @@ def main():
         print("正確範例：COMFY_URL=http://127.0.0.1:8189 python server.py", file=sys.stderr)
         raise SystemExit(2)
     os.makedirs(ASSETS, exist_ok=True)
+    # 完整歷史資料庫：只在正式啟動時建立／升級；import 此模組不會碰到正式 DB
+    try:
+        schema_info = history_db.ensure_schema(HISTORY_DB_PATH, HISTORY_BACKUP_DIR)
+        if schema_info["action"] == "migrated":
+            print("歷史資料庫已升級，備份：" + str(schema_info["backup"] or "（未設定備份目錄）"))
+    except Exception as exc:
+        print("歷史資料庫初始化失敗：%s（基本生圖不受影響）" % exc, file=sys.stderr)
     # WD14 暫存目錄改為按需建立（見 _reverse_inner）：基本服務不依賴選用功能
     threading.Thread(target=_purge_loop, daemon=True).start()
     n = purge_wd14_tmp()

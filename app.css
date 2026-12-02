@@ -1191,6 +1191,8 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: var(--a
 }
 .lora-pick-state { flex: none; font-size: 11px; color: var(--muted); }
 .lora-pick.on .lora-pick-state { color: var(--accent-2); }
+.lora-recycle { flex: none; width: 30px; padding: 0; }
+.lora-recycle svg { width: 14px; height: 14px; }
 .lora-trig-panel {
   display: grid; gap: 8px;
   padding: 10px;
@@ -1440,6 +1442,12 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 .lb-nav:hover { background: var(--accent-solid); border-color: var(--accent-solid); }
 .lb-prev { left: 22px; }
 .lb-next { right: 22px; }
+.lb-reverse {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+}
 
 /* ── 12. Modal ───────────────────────────────────────────── */
 .modal {
@@ -1492,6 +1500,21 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 .prompt-diff-cols section:nth-child(3) h3 { color: var(--muted); }
 .prompt-diff-cols section:nth-child(4) h3 { color: var(--accent); }
 .ca-final { border-color: var(--accent-line); }
+/* 推定分類資料：固定警示與未判定詞的原樣保留區 */
+.ca-recon-warning {
+  margin: 0 0 12px; padding: 10px 12px;
+  border: 1px solid var(--warn); border-radius: var(--r-sm);
+  background: rgba(251, 191, 36, .10); color: var(--text);
+  font-size: var(--fs-sm); line-height: 1.6; overflow-wrap: anywhere;
+}
+.ca-recon-warning b { color: var(--warn); }
+.ca-unknown {
+  margin: 10px 0; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--muted);
+}
+.ca-unknown h3 { color: var(--warn); margin: 0 0 6px; font-size: var(--fs-md); }
+.ca-unknown pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .rv-apply-preview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .rv-apply-preview > h3, .rv-apply-preview > #rvApplyPreviewBody { grid-column: 1 / -1; }
 .rv-apply-preview #rvApplyPreviewBody { display: grid; grid-template-columns: inherit; gap: 10px; min-width: 0; }
@@ -1812,4 +1835,66 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 @media (max-width: 900px) {
   .rev-grid { grid-template-columns: 1fr; }
   .modal-card-lg { width: 96vw; }
+}
+
+/* ── 完整歷史庫（SQLite 分頁 / 來源確認 / 待保存提示）───────── */
+.hist-note {
+  flex: 0 0 auto;
+  margin: 0 10px 0 0;
+  align-self: center;
+  max-width: 380px;
+  font: 400 var(--fs-xs)/1.4 var(--font);
+  color: var(--warn);
+}
+.hist-more {
+  flex: 0 0 auto;
+  height: 76px;
+  padding: 0 14px;
+  border: 1px dashed var(--border-2);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 400 var(--fs-xs)/1 var(--font);
+  cursor: pointer;
+}
+.hist-more:hover { background: var(--surface-3); }
+.hist-tools, .hist-add-root { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.hist-add-root input {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 400 var(--fs-xs)/1.4 var(--font);
+}
+.hist-roots { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; }
+.hist-root {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface-2);
+}
+.hist-root-path {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 var(--fs-xs)/1.4 var(--font); color: var(--text-2);
+}
+.hist-root-state { flex: 0 0 auto; font: 400 var(--fs-xs)/1.4 var(--font); color: var(--muted); }
+.hist-cards {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px; max-height: 340px; overflow-y: auto; margin: 8px 0;
+}
+.hist-card {
+  border: 1px solid var(--border); border-radius: var(--radius-sm, 8px);
+  background: var(--surface-2); overflow: hidden; cursor: pointer;
+}
+.hist-card:hover { border-color: var(--accent-line); }
+.hist-card img { display: block; width: 100%; height: 84px; object-fit: cover; }
+.hist-card-meta {
+  display: block; padding: 5px 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 400 var(--fs-xs)/1.3 var(--font); color: var(--muted);
 }

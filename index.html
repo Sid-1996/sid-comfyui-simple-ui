@@ -35,6 +35,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
       圖片資料夾
     </button>
+    <button id="btnHistoryLib" class="btn btn-ghost btn-sm" type="button" title="完整歷史庫：分頁瀏覽、確認來源資料夾、重試未保存的紀錄">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M8 4v5M16 4v5M8 13h8M8 17h5"/></svg>
+      歷史庫
+    </button>
     <button id="btnHelp" class="btn btn-ghost btn-icon" type="button" aria-label="使用說明" title="使用說明 (?)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .9-1 1.6v.3"/><circle cx="12" cy="17" r="1"/></svg>
     </button>
@@ -277,6 +281,7 @@
       <button id="lbPrompt" class="btn btn-ghost btn-sm" type="button">套用正向提示詞</button>
       <button id="lbRestore" class="btn btn-ghost btn-sm" type="button">還原已保存的提示詞狀態</button>
       <button id="lbApply" class="btn btn-ghost btn-sm" type="button">分類替換</button>
+      <button id="lbRemove" class="btn btn-ghost btn-sm" type="button" title="只從歷史隐藏，不刪圖片，也不動收藏與標記">移出歷史</button>
       <button id="lbDel" class="btn btn-ghost btn-sm danger" type="button">刪除</button>
       <button id="lbClose" class="btn btn-ghost btn-icon" type="button" aria-label="關閉">✕</button>
     </div>
@@ -284,6 +289,7 @@
   <button id="lbPrev" class="lb-nav lb-prev" type="button" aria-label="上一張">‹</button>
   <img id="lbImg" alt="">
   <button id="lbNext" class="lb-nav lb-next" type="button" aria-label="下一張">›</button>
+  <button id="lbReverse" class="btn btn-ghost btn-sm lb-reverse" type="button" title="直接用這張圖反推標籤">用這張圖反推標籤</button>
 </div>
 
 <!-- ── 圖片反推（WD14 EVA02） ────────────────────────── -->

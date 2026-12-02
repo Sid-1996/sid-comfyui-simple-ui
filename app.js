@@ -25,11 +25,18 @@
     try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 無痕模式 */ }
   }
 
+  // 前端暫存上限：必須在任何讀取它的函式被呼叫前完成初始化（避免 TDZ）。
+  const HISTORY_PENDING_CAP = 50;
+
   const S = {
     running: false, starting: false, cancelled: false, promptId: null, comfyUp: false, external: false,
     outDir: "", outOk: false, outError: "",
     settings: Object.assign({}, DEFAULTS, loadJSON("ui.settings", {})),
     gallery: loadJSON("ui.gallery", []),
+    // 完整歷史：SQLite 是唯一真相；ui.gallery 只作為一次性遷移來源保留，不再當歷史顯示來源
+    hist: [], histCursor: null, histLoading: false, histError: "", histStatus: null,
+    histPending: loadJSON("ui.historyPending", []), histMigrateDone: false,
+    histRoots: [], histRootError: "",
     results: [], lbList: [], lbIndex: 0, queue: 0,
     ws: null, t0: 0, seedUsed: null,
     loras: [], loraMigration: null, loraMigrationBlocked: false,
@@ -46,8 +53,60 @@
              formOpen: false, busy: false, result: "", resultKind: "" }
     }
   };
-  S.gallery = Array.isArray(S.gallery) ? S.gallery.slice(0, 24) : [];
+  // 舊 gallery 只作遷移來源：不再截 24 筆，避免連遷移都漏掉使用者既有紀錄
+  S.gallery = Array.isArray(S.gallery) ? S.gallery : [];
+  // 恢復前端暫存：hpLoad 只做安全降級，任何例外都保留原始讀取內容，
+  // 絕不把 localStorage 裡尚未入庫的紀錄改寫成空陣列。
+  try {
+    S.histPending = hpLoad(S.histPending);
+  } catch (e) {
+    // 保留 S.histPending 原值（loadJSON 讀到的內容），不覆寫、不寫回 localStorage
+  }
+  try {
+    const marker = loadJSON("ui.historyMigration", null);
+    S.histMigrateDone = !!(marker && marker.status === "done");
+  } catch (e) {
+    // marker 只影響是否再次遷移，不碰 pending 資料
+  }
   let PV = null;   // 模型詳細預覽的當前狀態（不進 localStorage）
+
+  /* ── HISTORY_PENDING_START ───────────────────────────────
+     前端暫存只在 SQLite 不可用時使用，永遠不算正式保存，最多 50 筆。 */
+  // 啟動時從 localStorage 恢復前端暫存：驗證 Array、只留最新 50 筆、保留原 generation_id
+  function hpLoad(arr) {
+    if (!Array.isArray(arr)) return [];
+    return arr.slice(-HISTORY_PENDING_CAP).filter(x =>
+      x && typeof x === "object" && typeof x.generation_id === "string" &&
+      x.generation_id && x.payload && typeof x.payload === "object");
+  }
+  function hpPush(arr, rec, cap) {
+    const next = Array.isArray(arr) ? arr.slice() : [];
+    next.push(rec);
+    let dropped = 0;
+    while (next.length > (cap || HISTORY_PENDING_CAP)) { next.shift(); dropped++; }
+    return { items: next, dropped };
+  }
+  function hpWarn(dropped) {
+    return dropped > 0
+      ? `有 ${dropped} 筆生成紀錄已超過前端暫存上限而遺失；圖片仍在輸出資料夾，但 Prompt/LoRA 可能無法復原。`
+      : "";
+  }
+  /* ── HISTORY_PENDING_END ───────────────────────────────── */
+
+  async function historyApi(path, opt) {
+    const r = await fetch(path, Object.assign({ cache: "no-store" }, opt || {}));
+    let j = {};
+    try { j = await r.json(); } catch (e) { /* ignore */ }
+    if (!r.ok || (j && j.ok === false)) throw new Error(j.error || ("HTTP " + r.status));
+    return j;
+  }
+  function historyWrite(path, body) {
+    return historyApi(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-SimpleUI": "1" },
+      body: JSON.stringify(body || {})
+    });
+  }
 
   /* ── 小工具 ────────────────────────────────────────────── */
   function toast(msg, kind, ms) {
@@ -548,13 +607,40 @@
     return a.local.groups.concat(a.civitai.groups).reduce((n, g) => n + g.length, 0);
   }
 
-  // 非阻塞提醒的狀態判斷（純函式，供 devtools 驗證）
-  function loraReminderState(item, suggestionCount) {
+  // 尚未加入個人 triggers 的作者建議詞：合併 local／Civitai、展平群組、
+  // 以 loraNorm 正規化去重後，再扣除個人詞。只回傳新陣列，不改原始資料或個人詞順序。
+  function loraUnaddedSuggestions(item) {
+    const a = loraParseAuthor(item && item.authorSuggestions);
+    const mine = new Set(loraCleanTriggerList(item && item.triggers).map(loraNorm));
+    const out = [], seen = new Set();
+    a.local.groups.concat(a.civitai.groups).forEach(group => {
+      (Array.isArray(group) ? group : []).forEach(raw => {
+        const t = String(raw == null ? "" : raw).trim();
+        const k = loraNorm(t);
+        if (!k || seen.has(k) || mine.has(k)) return;
+        seen.add(k);
+        out.push(t);
+      });
+    });
+    return out;
+  }
+
+  function loraUnaddedSuggestionCount(item) {
+    return loraUnaddedSuggestions(item).length;
+  }
+
+  // 非阻塞提醒的狀態判斷（純函式，供 devtools 驗證）。
+  // unaddedCount 可省略；省略時由(item 的)作者建議與個人詞即時計算，
+  // 避免呼叫端誤把「建議總數」當成「尚未加入數量」。
+  // 優先順序：停用／noTriggerNeeded → 尚未加入 → autoOff → 一般狀態；
+  // 不可讓 autoOff 掩蓋仍有未加入建議詞的事實。
+  function loraReminderState(item, unaddedCount) {
     if (!item || item.enabled === false) return "none";
     if (item.noTriggerNeeded === true) return "none";
+    const left = unaddedCount == null ? loraUnaddedSuggestionCount(item) : unaddedCount;
+    if (left > 0) return "hasSuggestions";
     const has = Array.isArray(item.triggers) && item.triggers.length > 0;
     if (has && item.autoTrigger === false) return "autoOff";
-    if (suggestionCount > 0) return "hasSuggestions";
     return has ? "none" : "missing";
   }
 
@@ -932,7 +1018,7 @@
     if (!enabled.length) return;
     let first = "", count = 0;
     enabled.forEach(it => {
-      const state = loraReminderState(it, loraSuggestionCount(it));
+      const state = loraReminderState(it, loraUnaddedSuggestionCount(it));
       if (state === "none") return;
       const key = it.name.toLowerCase() + "|" + state;
       if (loraReminded.has(key)) return;
@@ -941,7 +1027,7 @@
       if (first) return;
       const name = it.display || loraDisplay(it.name);
       first = state === "autoOff"
-        ? `${name} 的觸發詞目前不會自動加入 Prompt（到右欄「角色 LoRA → 觸發詞」可開啟）`
+        ? `${name} 的觸發詞已加入，但目前不會自動加入 Prompt（到右欄「角色 LoRA → 觸發詞」可開啟）`
         : state === "hasSuggestions"
           ? `${name} 有作者建議的觸發詞尚未加入，到右欄「角色 LoRA → 觸發詞」可挑選`
           : `${name} 還沒設觸發詞；若這個模型不需要，請到右欄按「這個 LoRA 不需要 Trigger Words」`;
@@ -1084,6 +1170,8 @@
       renderResults(items);
       renderHistory();
       showStage("results");
+      // 完整歷史：沿用同一個 fileTag UUID 當 generation_id；root 未確認時只寫 pending
+      await ingestHistory(items, snap, o, fileTag);
       const secs = Math.round((Date.now() - S.t0) / 1000);
       // 標籤學習與統計：只在拿到 validate 過的輸出後執行（失敗／取消／讀歷史都不會到這裡）
       const splitTok = (raw) => String(raw || "").split(",").map(t => t.trim())
@@ -1183,24 +1271,29 @@
   }
 
   function renderHistory() {
-    const has = S.gallery.length > 0;
-    $("history").hidden = !has;
-    $("histBar").innerHTML = has
-      ? S.gallery.map((it, i) =>
-        `<div class="thumb-wrap">
-          <button type="button" class="thumb" data-i="${i}" title="${esc(it.filename)}" aria-label="檢視第 ${i + 1} 張">
-            <img src="${esc(it.url)}" alt="" loading="lazy">
-          </button>
-          <button type="button" class="thumb-del" data-del="${i}" title="刪除這張" aria-label="刪除第 ${i + 1} 張">×</button>
-        </div>`).join("")
-      : "";
+    const box = $("histBar");
+    const has = S.hist.length > 0;
+    $("history").hidden = !has && !S.histError && !S.histPending.length;
+    let html = S.hist.map((it, i) =>
+      `<div class="thumb-wrap">
+        <button type="button" class="thumb" data-i="${i}" title="${esc(it.filename)}" aria-label="檢視第 ${i + 1} 張">
+          <img src="${esc(it.url)}" alt="" loading="lazy">
+        </button>
+        <button type="button" class="thumb-del" data-del="${i}" title="移除索引（不刪圖片）" aria-label="從歷史移除第 ${i + 1} 張">×</button>
+      </div>`).join("");
+    if (S.histError) html = `<p class="hist-note">歷史讀取失敗：${esc(S.histError)}。稍後再試或按「重新整理歷史」。</p>` + html;
+    if (S.histCursor) html += `<button type="button" class="hist-more" id="histMore">載入更多</button>`;
+    if (S.histPending.length) html +=
+      `<p class="hist-note">${S.histPending.length} 筆生成紀錄尚未正式存入歷史庫（可在歷史庫重試）；圖片仍在輸出資料夾。</p>`;
+    box.innerHTML = html;
     syncDeleteButtons();
-    if (!has) return;
-    $("histBar").querySelectorAll("img").forEach(img => {
+    const more = $("histMore");
+    if (more) more.onclick = () => loadHistory(false);
+    box.querySelectorAll("img").forEach(img => {
       img.addEventListener("error", () => {
         const t = img.closest(".thumb-wrap");
         if (t) t.style.visibility = "hidden";
-        syncGallery();
+        loadHistory(true);   // 後端讀圖失敗會標 missing；重新同步把卡片移出一般列表
       }, { once: true });
     });
   }
@@ -1268,7 +1361,276 @@
     }
   }
 
-  function itemByIndex(i) { return S.gallery[i]; }
+  /* ── 完整歷史：SQLite API 分頁與一次性遷移 ─────────────────── */
+
+  async function loadHistory(reset) {
+    if (S.histLoading) return;
+    if (reset) { S.hist = []; S.histCursor = null; S.histError = ""; }
+    S.histLoading = true;
+    try {
+      const qs = new URLSearchParams({ limit: "30" });
+      if (S.histCursor) qs.set("cursor", S.histCursor);
+      const j = await historyApi("/api/history?" + qs.toString());
+      const h = j.history || {};
+      const seen = new Set(S.hist.map(x => x.image_id));
+      (h.items || []).forEach(it => { if (!seen.has(it.image_id)) S.hist.push(it); });
+      S.histCursor = h.nextCursor || null;
+      S.histError = "";
+    } catch (e) {
+      S.histError = e.message || String(e);
+    } finally {
+      S.histLoading = false;
+      renderHistory();
+    }
+  }
+
+  async function refreshHistoryStatus() {
+    try { S.histStatus = await historyApi("/api/history/status"); }
+    catch (e) { S.histStatus = { error: e.message || String(e) }; }
+  }
+
+  async function historyBootstrap() {
+    await refreshHistoryStatus();
+    await loadHistoryRoots();   // bootstrap 也建立候選；不自動授權、不自動掃描
+    const st = S.histStatus || {};
+    // 舊 ui.gallery 一次性遷移：以 SQLite 內的 marker 為準；成功才標記，失敗保留舊資料可重試
+    S.histMigrateDone = !!(st.migration && st.migration.status === "done");
+    if (!S.histMigrateDone && S.gallery.length) {
+      try {
+        const out = await historyWrite("/api/history/migrate", { items: S.gallery });
+        const m = out.migration || {};
+        S.histMigrateDone = true;
+        saveJSON("ui.historyMigration", {
+          status: "done", at: Date.now(), migrated: m.migrated || 0, pending: m.pending || 0
+        });
+        if (m.pending) toast(`另有 ${m.pending} 筆舊紀錄等確認輸出資料夾後才會入庫`, "warn", 7000);
+        await refreshHistoryStatus();
+      } catch (e) {
+        S.histError = "舊歷史遷移失敗，可到歷史庫重試：" + (e.message || e);
+      }
+    }
+    await loadHistory(true);
+    if ((S.histStatus && S.histStatus.pending && S.histStatus.pending.pending || 0) > 0) {
+      toast("有生成紀錄尚未正式存入歷史庫，請到歷史庫確認輸出資料夾或重試。", "warn", 7000);
+    }
+  }
+
+  function pendingPush(payload, why) {
+    const rec = { generation_id: payload.generation_id, at: Date.now(), why, payload };
+    const r = hpPush(S.histPending, rec, HISTORY_PENDING_CAP);
+    S.histPending = r.items;
+    saveJSON("ui.historyPending", S.histPending);
+    const w = hpWarn(r.dropped);
+    toast(w || (`這筆尚未正式存入歷史庫（${why}），可到歷史庫重試。`), "warn", w ? 9000 : 6500);
+    renderHistory();
+  }
+
+  async function ingestHistory(items, snap, o, genId) {
+    const payload = {
+      generation_id: genId,
+      at: Date.now(),
+      images: items.map(f => {
+        const q = itemQuery(f);
+        return {
+          filename: f.filename,
+          subfolder: q.get("subfolder") || "",
+          type: q.get("type") || "output"
+        };
+      }),
+      prompt: o.pos, neg: o.neg, extra: snap.extraRaw, sel: snap.sel,
+      prompt_model: snap.promptModel,
+      seed: o.seed, steps: o.steps, cfg: o.cfg, ckpt: o.ckpt,
+      w: o.w, h: o.h, batch_size: o.n,
+      sampler: "dpmpp_2m", scheduler: "karras"
+    };
+    // loras_present：缺欄位 0；[] 是明確清空（1 且空陣列），兩者不可混為一談
+    if (Object.prototype.hasOwnProperty.call(snap, "loras") && Array.isArray(snap.loras)) {
+      payload.loras = snap.loras;
+    }
+    try {
+      const j = await historyWrite("/api/history/ingest", payload);
+      if (j.status === "indexed") {
+        (j.image_ids || []).forEach((id, i) => {
+          if (items[i]) { items[i].image_id = id; items[i].url = "/api/history/image/" + id; }
+        });
+        renderResults(items);
+        renderHistory();
+        await refreshHistoryStatus();
+      } else if (j.status === "pending_root") {
+        pendingPush(payload, "尚未確認輸出資料夾");
+      } else {
+        pendingPush(payload, "資料庫尚未入庫");
+      }
+    } catch (e) {
+      pendingPush(payload, "無法連到歷史資料庫");
+    }
+  }
+
+  /* ── HISTORY_RETRY_START ─────────────────────────────────
+     先把前端暫存逐筆以原 payload／原 generation_id 重新送入 ingest；
+     只有 indexed（正式入庫）或 pending_root（後端已持久化到 SQLite pending_ingest）
+     才可移除前端副本。任何失敗／無法確認都保留，且絕不顯示為已保存。 */
+  async function retryHistoryPending() {
+    let frontSaved = 0;
+    let frontKept = 0;
+    const remaining = [];
+    for (const rec of S.histPending) {
+      const payload = rec && rec.payload;
+      if (!payload || !rec.generation_id ||
+          payload.generation_id !== rec.generation_id) {
+        remaining.push(rec);
+        frontKept++;
+        continue;
+      }
+      try {
+        const ing = await historyWrite("/api/history/ingest", payload);
+        if (ing.status === "indexed" || ing.status === "pending_root") {
+          // indexed = 已入庫；pending_root = DB 已持久化，後續交給 DB retry
+          frontSaved++;
+        } else {
+          remaining.push(rec);
+          frontKept++;
+        }
+      } catch (e) {
+        remaining.push(rec);
+        frontKept++;
+      }
+    }
+    S.histPending = remaining;
+    saveJSON("ui.historyPending", S.histPending);   // 失敗的仍寫回，不清空
+
+    try {
+      const j = await historyWrite("/api/history/retry", {});
+      const r = j.retry || {};
+      const indexed = new Set((r.items || []).filter(x => x.status === "indexed")
+        .map(x => x.generation_id));
+      // DB retry 明確 indexed 的前端副本也可移除；其餘保留
+      if (indexed.size) {
+        S.histPending = S.histPending.filter(x => !indexed.has(x.generation_id));
+        saveJSON("ui.historyPending", S.histPending);
+      }
+      await refreshHistoryStatus();
+      await loadHistory(true);
+      toast(`重試完成：前端 ${frontSaved} 筆已交由 SQLite、保留 ${S.histPending.length} 筆；`
+        + `資料庫入庫 ${r.indexed || 0} 筆，仍待處理 ${(r.still_pending || 0) + (r.failed || 0)} 筆。`,
+        (S.histPending.length || r.failed) ? "warn" : "ok", 7000);
+    } catch (e) {
+      // DB retry 失敗：前端暫存仍保留在 localStorage，不清空
+      toast("資料庫重試失敗：" + (e.message || e) + "；前端暫存仍保留。", "err", 7000);
+    }
+    openHistoryModal();
+  }
+  /* ── HISTORY_RETRY_END ─────────────────────────────────── */
+
+  async function rescanHistory() {
+    try {
+      const j = await historyWrite("/api/history/rescan", { batch: 200, parseMetadata: true });
+      const r = j.rescan || {};
+      await refreshHistoryStatus();
+      await loadHistory(true);
+      toast(`重新整理完成：新增 ${r.added || 0}、更新 ${r.updated || 0}、解析 ${r.parsed || 0} 筆。`, "ok");
+      openHistoryModal();
+    } catch (e) {
+      toast("重新整理失敗：" + (e.message || e), "err", 6000);
+    }
+  }
+
+  async function confirmHistoryRoot(rootId) {
+    try {
+      await historyWrite("/api/history/roots/confirm", { root_id: rootId });
+      await refreshHistoryStatus();
+      await retryHistoryPending();
+      toast("已確認為歷史圖片來源，開始補入先前待處理的紀錄。", "ok");
+    } catch (e) {
+      toast("確認失敗：" + (e.message || e), "err", 6000);
+    }
+  }
+
+  /* ── HISTORY_ROOTS_START ─────────────────────────────────
+     開啟歷史庫時主動向後端取得候選來源，再刷新 status 後才渲染；
+     GET /api/history/roots 只建立候選，不會自動授權或掃描未確認 root。 */
+  async function loadHistoryRoots() {
+    try {
+      const j = await historyApi("/api/history/roots");
+      S.histRoots = Array.isArray(j.roots) ? j.roots : [];
+      S.histRootError = "";
+      await refreshHistoryStatus();
+    } catch (e) {
+      S.histRootError = e.message || String(e);
+    }
+    return S.histRoots;
+  }
+  /* ── HISTORY_ROOTS_END ─────────────────────────────────── */
+
+  async function openHistoryModal() {
+    await loadHistoryRoots();
+    const st = S.histStatus || {};
+    const roots = S.histRoots.length ? S.histRoots : (st.roots || []);
+    const pend = st.pending || {};
+    const cards = S.hist.map((it, i) =>
+      `<div class="hist-card" data-i="${i}">
+        <img src="${esc(it.url)}" alt="" loading="lazy">
+        <span class="hist-card-meta">${esc(it.filename)} · ${it.w || "?"}×${it.h || "?"}</span>
+      </div>`).join("");
+    const rootRows = roots.length ? roots.map(r =>
+      `<div class="hist-root">
+        <span class="hist-root-path">${esc(r.path)}</span>
+        <span class="hist-root-state">${r.authorized && r.confirmed_at
+          ? "已確認 · " + new Date(r.confirmed_at).toLocaleString()
+          : "候選（尚未確認）"}</span>
+        ${r.authorized && r.confirmed_at ? "" : `<button type="button" class="btn btn-soft" data-root="${esc(r.root_id)}">確認為來源</button>`}
+      </div>`).join("") : `<p class="meta">尚無來源資料夾候選。請在右欄設定輸出資料夾，或於下方新增。</p>`;
+    openModal("完整歷史庫", `
+      <p class="meta">目前 ${st.counts ? st.counts.images || 0 : 0} 筆索引；尚未正式保存 ${pend.pending || 0} 筆，失敗 ${pend.failed || 0} 筆。</p>
+      <div class="hist-tools">
+        <button type="button" class="btn btn-soft" id="histRescan">重新整理歷史</button>
+        <button type="button" class="btn btn-soft" id="histRetry">重試未保存紀錄</button>
+        <button type="button" class="btn btn-soft" id="histRefresh">更新狀態</button>
+      </div>
+      <h3>歷史圖片來源（需你確認）</h3>
+      <p class="meta">Simple UI 的輸出設定與啟動參數都只是候選；外部已運行的 ComfyUI 一律要你確認實際來源資料夾。</p>
+      ${S.histRootError ? `<p class="hist-note">讀取候選來源失敗：${esc(S.histRootError)}。仍可於下方手動新增。</p>` : ""}
+      <div class="hist-roots">${rootRows}</div>
+      <div class="hist-add-root">
+        <input id="histRootInput" type="text" placeholder="新增來源資料夾完整路徑" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-soft" id="histAddRoot">加入候選</button>
+      </div>
+      <h3>全部紀錄</h3>
+      <div class="hist-cards">${cards || `<p class="meta">還沒有歷史圖片。</p>`}</div>
+      ${S.histCursor ? `<button type="button" class="btn btn-soft" id="histModalMore">載入更多</button>` : ""}
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close>關閉</button>
+      </div>`);
+    $("histRescan").onclick = () => { closeModal(); rescanHistory(); };
+    $("histRetry").onclick = () => { closeModal(); retryHistoryPending(); };
+    $("histRefresh").onclick = async () => {
+      await refreshHistoryStatus(); await loadHistory(true); openHistoryModal();
+    };
+    const add = async () => {
+      const path = $("histRootInput").value.trim();
+      if (!path) { toast("請輸入資料夾路徑", "warn"); return; }
+      try {
+        await historyWrite("/api/history/roots", { path, source_type: "user_added" });
+        await refreshHistoryStatus(); openHistoryModal();
+      } catch (e) { toast("加入失敗：" + (e.message || e), "err", 6000); }
+    };
+    $("histAddRoot").onclick = add;
+    $("histRootInput").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); add(); } };
+    $("modalBody").querySelectorAll("[data-root]").forEach(b => {
+      b.onclick = () => { closeModal(); confirmHistoryRoot(b.dataset.root); };
+    });
+    const more = $("histModalMore");
+    if (more) more.onclick = async () => { await loadHistory(false); openHistoryModal(); };
+    $("modalBody").querySelectorAll(".hist-card").forEach(card => {
+      card.onclick = () => {
+        const it = S.hist[+card.dataset.i];
+        closeModal();
+        openLightbox(S.hist, +card.dataset.i);
+      };
+    });
+  }
+
+  function itemByIndex(i) { return S.hist[i]; }
 
   /* ── 大圖 ──────────────────────────────────────────────── */
   function openLightbox(list, index) {
@@ -1293,10 +1655,14 @@
     $("lbPrompt").title = positiveReady ? "來源：這張歷史圖片；寫入目前提示詞的正向標籤與補充描述。Negative、LoRA 和生成設定保留。" : "這筆舊紀錄缺少完整提示詞資料，無法安全套用。";
     $("lbRestore").disabled = !positiveReady;
     $("lbRestore").title = positiveReady ? "來源：這張歷史圖片；確認後還原已保存的提示詞狀態。尺寸、步數、CFG、Seed 和模型保留。" : "這筆舊紀錄缺少完整提示詞資料，無法安全還原。";
-    $("lbApply").disabled = !Array.isArray(it.sel);
-    $("lbApply").title = Array.isArray(it.sel)
-      ? "基底：歷史圖片；替換來源：目前提示詞；寫入目標：目前提示詞。已選分類替換，未選分類保留歷史內容。"
-      : "這筆舊紀錄缺少標籤資料，無法安全分類替換。";
+    const caData = caHistoryData(it);
+    $("lbApply").disabled = caData.source === "unavailable";
+    $("lbApply").textContent = caData.source === "reconstructed" ? "分類替換（推定）" : "分類替換";
+    $("lbApply").title = caData.source === "reconstructed"
+      ? "推定分類資料：由歷史正向 Prompt 切分而來，請逐項確認後再套用。"
+      : caData.source === "original"
+        ? "基底：歷史圖片；替換來源：目前提示詞；寫入目標：目前提示詞。已選分類替換，未選分類保留歷史內容。"
+        : "這筆舊紀錄缺少標籤資料，無法安全分類替換。";
   }
 
   function lbStep(d) {
@@ -1308,6 +1674,39 @@
   function closeLightbox() {
     closeDialog($("lightbox"));
     $("lbImg").src = "";
+  }
+
+  async function reverseLightboxImage() {
+    if (RV.running) { toast("正在分析圖片，請完成後再試。", "warn"); return; }
+    const it = S.lbList[S.lbIndex];
+    if (!it || !it.url) return;
+    let imageUrl;
+    try {
+      imageUrl = new URL(it.url, location.href);
+      if (imageUrl.origin !== location.origin) throw new Error("外部圖片無法直接讀取");
+    } catch (e) {
+      toast("無法讀取這張圖片，請先下載後從反推視窗選取。", "warn", 5000);
+      return;
+    }
+    closeLightbox();
+    openReverse();
+    $("revError").hidden = true;
+    $("revRun").disabled = true;
+    $("revStatus").textContent = "正在載入這張圖片…";
+    try {
+      const response = await fetch(imageUrl.href, { credentials: "same-origin" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const contentLength = Number(response.headers.get("content-length"));
+      if (Number.isFinite(contentLength) && contentLength > 20 * 1024 * 1024)
+        throw new Error("圖片超過 20 MB");
+      const blob = await response.blob();
+      if (blob.size > 20 * 1024 * 1024) throw new Error("圖片超過 20 MB");
+      const filename = String(it.filename || "history-image").split(/[\\/]/).pop();
+      rvPick(new File([blob], filename, { type: blob.type || "application/octet-stream" }));
+    } catch (e) {
+      rvError("讀取圖片失敗。請先下載後，從這個視窗選取圖片再試。");
+      $("revStatus").textContent = "尚未載入圖片。";
+    }
   }
 
   function download(it) {
@@ -1526,6 +1925,19 @@
     const cat = has ? (TC.of(t) || "other") : "unknown";
     return { t, key: caNorm(t), has, cat, w: caWeight(entry) };
   }
+  const CA_RECON_WARNING = "這張圖片沒有保存原始標籤。以下項目由歷史正向 Prompt 切分而來，無法分辨原始標籤、自由文字、LoRA trigger 或品質詞。分類僅供參考；請逐項確認後再套用。";
+  // 唯一的分類套用資料入口：推定資料只從專用欄位讀，绝不寫回 item.sel。
+  function caHistoryData(item) {
+    if (!item || typeof item !== "object") return { source: "unavailable", sel: [] };
+    const source = item.category_apply_source;
+    if (source === "original" && Array.isArray(item.sel)) return { source: "original", sel: item.sel };
+    if (source === "reconstructed" && Array.isArray(item.category_apply_sel)) {
+      return { source: "reconstructed", sel: item.category_apply_sel };
+    }
+    // 舊 API 沒有 marker 但 sel 是有效陣列：視為原始資料，維持既有行為。
+    if (source === undefined && Array.isArray(item.sel)) return { source: "original", sel: item.sel };
+    return { source: "unavailable", sel: [] };
+  }
 
   // character 分類混了大量通用外觀特徵：這些不能被當成角色專名自動換掉。
   const CA_GENERIC_CHAR = [
@@ -1589,6 +2001,8 @@
   function caBuildCandidates(historySel, currentSel, cats, opts) {
     const want = cats instanceof Set ? new Set(cats)
       : new Set(Array.isArray(cats) ? cats : []);
+    // 推定資料：所有候選預設不勾選，未知詞不列入候選（但仍留在歷史基底）。
+    const reconstructed = !!(opts && opts.reconstructed);
     // 角色模式只有在 character 仍被選取時才有效，避免與UI狀態分離。
     const roleActive = !!(opts && opts.role) && want.has("character");
     const out = [];
@@ -1598,6 +2012,7 @@
       (Array.isArray(list) ? list : []).forEach((entry, index) => {
         if (!entry || typeof entry.t !== "string" || !entry.t.trim()) return;
         const info = caInfo(entry);
+        if (reconstructed && info.cat === "unknown") return;
         if (!info.key || seen[side].has(info.key)) return;
         seen[side].add(info.key);
         const inCats = want.has(info.cat);
@@ -1624,6 +2039,7 @@
           // 一律恢復一般分類的預設行為，不沿用角色模式的預設不勾選。
           checked = true;
         }
+        if (reconstructed) checked = false;
         out.push({
           id: side + ":" + info.key, side, index,
           t: info.t, key: info.key, w: info.w, cat: info.cat, has: info.has,
@@ -1633,9 +2049,10 @@
     });
     return out;
   }
-  function caPlanApply(historySel, currentSel, checkedIds, candidates) {
+  function caPlanApply(historySel, currentSel, checkedIds, candidates, opts) {
     const checked = checkedIds instanceof Set ? checkedIds : new Set(checkedIds || []);
     const list = Array.isArray(candidates) ? candidates : [];
+    const reconstructed = !!(opts && opts.reconstructed);
     const hist = (Array.isArray(historySel) ? historySel : [])
       .filter(e => e && typeof e.t === "string" && e.t.trim());
     const removeSet = new Set(), addList = [], seenAdd = new Set(), oldW = new Map();
@@ -1654,6 +2071,23 @@
       if (!addByCat.has(c.cat)) addByCat.set(c.cat, []);
       addByCat.get(c.cat).push(c);
     });
+    // 推定資料：目前 Prompt 沒有同分類來源時，不允許「移除但不加入」的隱含刪除。
+    let blockedCats = [];
+    if (reconstructed) {
+      const blocked = new Set();
+      list.forEach(c => {
+        if (checked.has(c.id) && c.side === "history" && !addByCat.has(c.cat)) blocked.add(c.cat);
+      });
+      if (blocked.size) {
+        list.forEach(c => {
+          if (c.side === "history" && checked.has(c.id) && blocked.has(c.cat)) {
+            removeSet.delete(c.key);
+            oldW.delete(c.key);
+          }
+        });
+        blockedCats = Array.from(blocked);
+      }
+    }
     const result = [], usedCats = new Set(), addedKeys = new Set();
     // 人工取消移除的歷史標籤仍留在結果裡：目前的同 key 標籤不得再插入一次。
     const keepKeys = new Set(hist
@@ -1684,7 +2118,8 @@
       nextSel: result,
       remove: list.filter(c => c.side === "history" && checked.has(c.id)),
       add: list.filter(c => c.side === "current" && checked.has(c.id) && addedKeys.has(c.key)),
-      stats: { removeCount: removeSet.size, addCount: addedKeys.size, weightChanges }
+      stats: { removeCount: removeSet.size, addCount: addedKeys.size, weightChanges,
+        blockedCurrentMissing: blockedCats }
     };
   }
   function caPromptTokens(text) {
@@ -1719,7 +2154,7 @@
   /* ==== CATEGORY_APPLY_PLANNER_END ==== */
 
   /* ── 分類套用：UI 狀態與渲染（預覽階段完全不碰正式狀態）── */
-  const CA = { it: null, cats: new Set(), checked: new Set(), candidates: [], overrides: new Map(), extraMode: "keep", role: false, presetKey: "" };
+  const CA = { it: null, source: "original", historySel: [], cats: new Set(), checked: new Set(), candidates: [], overrides: new Map(), extraMode: "keep", role: false, presetKey: "" };
   const CA_QUICK = [
     ["role", "只換角色", ["character"], true],
     ["clothing", "只換服裝", ["clothing"], false],
@@ -1735,13 +2170,15 @@
     return (names && names[c]) || c;
   }
   function caCurrentPlan() {
-    return caPlanApply(CA.it && CA.it.sel, window.Tags.snapshot(), CA.checked, CA.candidates);
+    return caPlanApply(CA.historySel, window.Tags.snapshot(), CA.checked, CA.candidates,
+      { reconstructed: CA.source === "reconstructed" });
   }
   function caExtraPreviewValue(current) {
     return CA.extraMode === "keep" ? current : CA.extraText;
   }
   function caRebuild() {
-    CA.candidates = caBuildCandidates(CA.it && CA.it.sel, window.Tags.snapshot(), CA.cats, { role: CA.role });
+    CA.candidates = caBuildCandidates(CA.historySel, window.Tags.snapshot(), CA.cats,
+      { role: CA.role, reconstructed: CA.source === "reconstructed" });
     // 手動勾選只是覆寫；分類或模式改變時，其餘項目一律用新的預設值。
     CA.checked = new Set(CA.candidates
       .filter(c => (CA.overrides.has(c.id) ? CA.overrides.get(c.id) : c.checked))
@@ -1753,11 +2190,14 @@
       toast("分類資料沒有載入，請重新整理頁面再試；也可以用「還原已保存的提示詞狀態」。", "warn", 6000);
       return;
     }
-    if (!it || !Object.prototype.hasOwnProperty.call(it, "sel") || !Array.isArray(it.sel)) {
+    const historyData = caHistoryData(it);
+    if (historyData.source === "unavailable") {
       toast("這筆舊紀錄缺少完整標籤資料，無法安全分類替換", "warn");
       return;
     }
     CA.it = it;
+    CA.source = historyData.source;
+    CA.historySel = historyData.sel;
     CA.cats = new Set(); CA.checked = new Set(); CA.candidates = []; CA.overrides = new Map();
     CA.extraMode = "keep"; CA.role = false; CA.presetKey = "";
     openModal("按分類替換提示詞", "");
@@ -1769,9 +2209,11 @@
     const body = $("modalBody");
     if (!body || !CA.it) return;
     const sc = body.scrollTop;
-    const hist = Array.isArray(CA.it.sel) ? CA.it.sel : [];
+    const recon = CA.source === "reconstructed";
+    const hist = Array.isArray(CA.historySel) ? CA.historySel : [];
     const cur = window.Tags.snapshot();
     const plan = caCurrentPlan();
+    const unknownTokens = recon ? hist.filter(e => caInfo(e).cat === "unknown") : [];
     // 候選不分是否被勾選都要顯示，否則使用者無法手動選取跨分類項目。
     const removeCandidates = CA.candidates.filter(c => c.side === "history");
     const addCandidates = CA.candidates.filter(c => c.side === "current");
@@ -1820,10 +2262,18 @@
     const hasExtraChange = CA.extraMode !== "keep";
     const canApply = hasTagChanges || hasExtraChange;
     const hint = canApply ? "" : '<p class="meta">目前沒有可替換的項目。請先選分類，或勾選下面的候選標籤。</p>';
+    const blockedHint = (plan.stats.blockedCurrentMissing && plan.stats.blockedCurrentMissing.length)
+      ? '<p class="ca-recon-warning" role="alert">目前提示詞沒有可帶入的該分類內容（' +
+        esc(plan.stats.blockedCurrentMissing.map(caCatName).join("、")) + '）；這些歷史分類不會被移除。</p>'
+      : "";
+    const reconWarning = recon
+      ? '<p class="ca-recon-warning" role="alert"><b>推定資料</b>：' + esc(CA_RECON_WARNING) +
+        ' 推定資料不能完整還原歷史提示詞。</p>'
+      : "";
     const footLabel = hasTagChanges
       ? "套用（移除 " + plan.stats.removeCount + " · 加入 " + plan.stats.addCount + "）"
       : (hasExtraChange ? "套用補充描述" : "套用（移除 0 · 加入 0）");
-    body.innerHTML =
+    body.innerHTML = reconWarning +
       '<p class="meta">以這張歷史圖片為基底。替換來源：目前提示詞；寫入目標：目前提示詞。已選分類會用目前同分類內容取代歷史內容；未選分類保留歷史內容。</p>' +
       "<h3>快速替換（先預覽，確認後才會套用）</h3>" +
       '<div class="rev-modes">' + quickHtml + "</div>" +
@@ -1839,6 +2289,12 @@
         '<div id="caAddList" class="rev-tags">' + (addCandidates.length ? addCandidates.map(chip).join("") : '<span class="rev-empty">尚無</span>') + "</div>" +
         '<p class="meta">這些標籤會從目前提示詞帶入，取代歷史圖片中選取分類的內容。⚠ 表示需要你確認；角色專屬服裝與表情不會自動帶入。</p></div>' +
       "</div>" +
+      (recon && unknownTokens.length
+        ? '<section class="ca-unknown"><h3>未判定、將原樣保留（' + unknownTokens.length + '）</h3>' +
+          '<pre>' + esc(unknownTokens.map(e => e.t).join(", ")) + '</pre>' +
+          '<p class="meta">這些文字不在分類表，不能安全替換；套用後仍會保留在原本順序中。</p></section>'
+        : "") +
+      blockedHint +
       '<section class="prompt-diff ca-final" aria-label="分類套用後 Positive"><h3>套用後 Positive（標籤與補充描述）</h3>' +
         '<p class="meta">歷史內容是基底；勾選分類採用目前內容，其他歷史標籤保留。</p>' +
         '<pre id="caFinalTags">' + esc(plan.nextSel.map(e => e.t + (Number(e.w) !== 1 ? " (" + Number(e.w).toFixed(1) + ")" : "")).join(", ") || "（沒有標籤）") + '</pre>' +
@@ -1853,7 +2309,7 @@
       hint +
       '<div class="modal-foot">' +
         '<button type="button" class="btn btn-ghost" data-close>取消</button>' +
-        '<button type="button" class="btn btn-soft" data-ca="full">還原已保存的提示詞狀態…</button>' +
+        (recon ? "" : '<button type="button" class="btn btn-soft" data-ca="full">還原已保存的提示詞狀態…</button>') +
         '<button type="button" class="btn btn-primary" id="caApply" data-ca="apply"' +
         (canApply ? "" : " disabled") + ">" + esc(footLabel) + "</button>" +
       "</div>";
@@ -1910,6 +2366,11 @@
   }
   function caCommit() {
     if (!CA.it) return;
+    if (caHistoryData(CA.it).source !== CA.source) {
+      toast("來源資料已變更，請重新預覽後再套用", "warn");
+      closeModal(); closeLightbox();
+      return;
+    }
     const plan = caCurrentPlan();
     const changed = !!(plan.stats.removeCount || plan.stats.addCount);
     if (!changed && CA.extraMode === "keep") { toast("沒有可套用的變更", "warn"); return; }
@@ -1955,6 +2416,7 @@
   // 從歷史、舞台、燈箱一起移除，避免留下破圖
   function dropImages(urls) {
     const gone = new Set(urls);
+    S.hist = S.hist.filter(it => !gone.has(it.url));
     S.gallery = S.gallery.filter(it => !gone.has(it.url));
     saveJSON("ui.gallery", S.gallery);
 
@@ -1980,7 +2442,29 @@
     }
   }
 
+  async function removeHistoryItem(it) {
+    if (!it || !it.image_id) { toast("這筆還沒有正式入庫，無法移除索引。", "warn"); return; }
+    try {
+      await historyWrite("/api/history/" + encodeURIComponent(it.image_id) + "/remove", {});
+      dropImages([it.url]);
+      toast("已從歷史移除；圖片、收藏、標籤與備註都保留。", "ok");
+    } catch (e) {
+      toast("移除失敗：" + (e.message || e), "err", 6000);
+    }
+  }
+
   async function doDelete(it) {
+    if (it.image_id) {
+      try {
+        const j = await historyWrite(
+          "/api/history/" + encodeURIComponent(it.image_id) + "/delete", {});
+        dropImages([it.url]);
+        toast(j.status === "already_gone" ? "圖片已不存在" : "已刪除，檔案在資源回收筒", "ok");
+      } catch (e) {
+        toast("刪不掉：" + (e.message || e) + "。圖片與紀錄都保留。", "err", 5000);
+      }
+      return;
+    }
     const q = itemQuery(it);
     try {
       const r = await fetch("/api/delete", {
@@ -2097,6 +2581,7 @@
 
   /* ── 角色 LoRA：選取、權重、觸發詞 ─────────────────────── */
   const LORA = { filter: "", active: null, editing: -1 };
+  const loraRecyclePending = new Set();
   let loraListReq = null;
   // 版本網址輸入框的暫存（重新繪製面板時不遺失），不進 localStorage
   const cvInputs = {};
@@ -2221,13 +2706,13 @@
     }
     box.innerHTML = items.map(it => {
       const miss = !loraAvailable(it.name);
-      const sug = loraSuggestionCount(it);
+      const left = loraUnaddedSuggestionCount(it);
       const note = miss
         ? `<span class="lora-note bad">本機已找不到這個模型，生成前請移除</span>`
         : it.noTriggerNeeded
           ? `<span class="lora-note">已確認不需要觸發詞</span>`
-          : !it.triggers.length && sug
-            ? `<span class="lora-note">有待加入的作者建議 ${sug}</span>`
+          : left > 0
+            ? `<span class="lora-note">還有 ${left} 個作者建議觸發詞未加入</span>`
             : !it.triggers.length
               ? `<span class="lora-note">尚未確認觸發詞</span>`
               : `<span class="lora-note">${it.autoTrigger ? "觸發詞" : "觸發詞（不自動加入）"} ${it.triggers.length}</span>`;
@@ -2907,6 +3392,7 @@
     box.innerHTML = list.map(x => {
       const it = loraItem(x.name);
       const on = !!(it && it.enabled !== false);
+      const recycling = loraRecyclePending.has(x.name.toLowerCase());
       return `<div class="lora-pick${on ? " on" : ""}" data-name="${esc(x.name)}">
         <button type="button" class="lora-pick-main" data-lora-act="toggle">
           <span class="lora-pick-name">${esc(x.display)}</span>
@@ -2914,6 +3400,10 @@
         </button>
         <span class="lora-pick-state">${on ? "已加入" : "加入"}</span>
         <button type="button" class="btn btn-ghost btn-sm" data-lora-act="triggers">觸發詞</button>
+        <button type="button" class="btn btn-danger btn-sm lora-recycle" data-lora-act="recycle"
+          title="移至 Windows 資源回收筒" aria-label="刪除 ${esc(x.display)}" ${recycling ? "disabled" : ""}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v5m4-5v5"/></svg>
+        </button>
       </div>`;
     }).join("");
   }
@@ -3202,6 +3692,64 @@
     toast(same ? "正在更新這個版本的建議詞…" : "已選好版本，正在讀取建議詞", "ok", 2000);
   }
 
+  async function recycleLora(name) {
+    const key = String(name || "").toLowerCase();
+    if (!key || loraRecyclePending.has(key)) return;
+    const info = loraInfo(name);
+    if (!info) { toast("這個 LoRA 已不在清單中，請先重新整理。", "warn"); return; }
+    if (S.loraMigrationBlocked) {
+      toast(S.loraMigrationResult && S.loraMigrationResult.message ||
+        "LoRA 設定尚未安全保存，暫時不能移動模型。", "err", 6500);
+      return;
+    }
+    const confirmed = window.confirm(
+      `確定要將「${info.display}」移至 Windows 資源回收筒嗎？\n\n模型檔案會移到資源回收筒，可再還原；不會永久刪除。`
+    );
+    if (!confirmed) return;
+
+    loraRecyclePending.add(key);
+    renderLoraPick();
+    try {
+      const response = await fetch("/api/lora-recycle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-SimpleUI": "1" },
+        body: JSON.stringify({ name: info.name })
+      });
+      const result = await loraReadJSON(response);
+      if (!response.ok || !result || result.ok !== true) {
+        throw new Error((result && result.error) || "移至資源回收筒失敗，原始模型沒有確認移動。");
+      }
+
+      S.loras = S.loras.filter(it => String(it.name || "").toLowerCase() !== key);
+      const saved = loraSave();
+      if (LORA.active && LORA.active.toLowerCase() === key) {
+        LORA.active = null;
+        LORA.editing = -1;
+      }
+      delete S.loraCiv[info.name];
+      delete cvInputs[info.name];
+      civReqSeq[info.name] = (civReqSeq[info.name] || 0) + 1;
+      delete civReqPending[info.name];
+
+      toast(saved
+        ? "已移至 Windows 資源回收筒，可以從資源回收筒還原。"
+        : "模型已移至資源回收筒，但 LoRA 設定未能保存；請重新整理介面確認。",
+        saved ? "ok" : "warn", 6500);
+
+      // ComfyUI 清單可能有快取；仍先要求重新整理，再確保剛移走的項目不殘留。
+      await refreshLoraList(true);
+      S.loraList = S.loraList.filter(item => item.name.toLowerCase() !== key);
+      renderLoraSelected();
+      renderLoraPick();
+      renderLoraTriggers();
+    } catch (error) {
+      toast(translateLoraError(error), "err", 6500);
+    } finally {
+      loraRecyclePending.delete(key);
+      renderLoraPick();
+    }
+  }
+
   function loraOnPickClick(e) {
     const t = e.target.closest("[data-lora-act]");
     if (!t) return;
@@ -3210,6 +3758,7 @@
     const row = t.closest(".lora-pick");
     if (!row) return;
     const name = row.dataset.name;
+    if (act === "recycle") { recycleLora(name); return; }
     if (act === "toggle") {
       const cur = loraItem(name);
       const on = !(cur && cur.enabled !== false);
@@ -4217,29 +4766,36 @@
       if (!card) return;
       const it = S.results[+card.dataset.i];
       if (!it) return;
-      const gIdx = S.gallery.findIndex(x => x.url === it.url);
+      const gIdx = it.image_id ? S.hist.findIndex(x => x.image_id === it.image_id)
+                               : S.hist.findIndex(x => x.url === it.url);
+      // 已入庫且 S.hist 找得到 → 用歷史清單與正確索引。
+      // 找不到（剛生成、S.hist 尚未同步、或尚未入庫）→ 用目前 S.results 與卡片索引；
+      // 不可退回 S.hist 的固定第 0 張，否則新圖放大會顯示舊歷史圖。
+      const inHist = gIdx >= 0;
+      const lbList = inHist ? S.hist : S.results;
+      const lbI = inHist ? gIdx : +card.dataset.i;
       if (act) {
         const a = act.dataset.act;
-        if (a === "zoom") openLightbox(S.gallery, gIdx < 0 ? 0 : gIdx);
+        if (a === "zoom") openLightbox(lbList, lbI);
         if (a === "dl") download(it);
         if (a === "seed") reuseSeed(it);
         if (a === "prompt") reuseTextPrompt(it);
         if (a === "restore") reusePrompt(it);
         if (a === "del") confirmDelete(it);
       } else {
-        openLightbox(S.gallery, gIdx < 0 ? 0 : gIdx);
+        openLightbox(lbList, lbI);
       }
     };
     $("histBar").onclick = e => {
       const del = e.target.closest(".thumb-del");
       if (del) {
-        const it = S.gallery[+del.dataset.del];
-        if (it) confirmDelete(it);
+        const it = S.hist[+del.dataset.del];
+        if (it) removeHistoryItem(it);
         return;
       }
       const t = e.target.closest(".thumb");
       if (!t) return;
-      openLightbox(S.gallery, +t.dataset.i);
+      openLightbox(S.hist, +t.dataset.i);
     };
     // 橫向捲動：把垂直滾輪轉成水平捲動（滑鼠指向時才能用滾輪）
     function enableWheelScroll(el) {
@@ -4259,11 +4815,13 @@
     $("lbNext").onclick = () => lbStep(1);
     $("lightbox").onclick = e => { if (e.target.id === "lightbox") closeLightbox(); };
     $("lbDownload").onclick = () => download(S.lbList[S.lbIndex]);
+    $("lbRemove").onclick = () => removeHistoryItem(S.lbList[S.lbIndex]);
     $("lbDel").onclick = () => confirmDelete(S.lbList[S.lbIndex]);
     $("lbSeed").onclick = () => { reuseSeed(S.lbList[S.lbIndex]); closeLightbox(); };
     $("lbPrompt").onclick = () => { reuseTextPrompt(S.lbList[S.lbIndex]); closeLightbox(); };
     $("lbRestore").onclick = () => { reusePrompt(S.lbList[S.lbIndex]); closeLightbox(); };
     $("lbApply").onclick = () => caOpen(S.lbList[S.lbIndex]);
+    $("lbReverse").onclick = reverseLightboxImage;
 
     // 視窗
     $("modalClose").onclick = closeModal;
@@ -4327,17 +4885,20 @@
       if (e.key === "?") showHelp();
     });
 
-    // 舞台初始狀態：有上次的圖就直接顯示，不要讓人以為圖不見了
+    $("btnHistoryLib").onclick = openHistoryModal;
+
+    // 舞台初始狀態：歷史由 SQLite 分頁載入；載入完成後顯示最近一批，不再依赖 ui.gallery 24 筆
     renderHistory();
-    const lastAt = S.gallery.length ? S.gallery[0].at : 0;
-    const lastBatch = lastAt ? S.gallery.filter(g => g.at === lastAt) : [];
-    if (lastBatch.length) {
-      S.results = lastBatch;
-      renderResults(lastBatch);
-      showStage("results");
-    } else {
-      showStage("empty");
-    }
+    showStage("empty");
+    historyBootstrap().then(() => {
+      if (!S.running && S.hist.length) {
+        const lastAt = S.hist[0].at;
+        const lastBatch = S.hist.filter(g => g.at === lastAt);
+        S.results = lastBatch;
+        renderResults(lastBatch);
+        showStage("results");
+      }
+    });
 
     window.addEventListener("tags:change", () => { syncGo(); });
     window.addEventListener("storage", (e) => {
