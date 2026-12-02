@@ -1,5 +1,17 @@
 # S1 — Civitai OAuth 登入方案調查與設計（唯讀任務）
 
+> ## ⚠ 歷史狀態說明（2026-11-28 補充）
+>
+> **本文件為歷史設計，OAuth 方案並未成為目前產品採用的實作路線。**
+>
+> - 本文記錄的是 Civitai OAuth Authorization Code + PKCE / Device Flow 的**調查與設計**，當時明確「只調查、不實作」；其中的 callback、PKCE、scope 與本機安全分析僅作為當時決策證據保留，**不代表現行功能**。
+> - **目前採用的是 Personal API Key 路線**：由使用者自行提供金鑰，本機以 DPAPI 加密保存，提供狀態／設定／測試／移除 API，公開探索則維持匿名。OAuth 沒有實作、也不在產品導航中。
+> - 現行實作與審查報告：
+>   - [階段 A：Personal API Key 安全儲存與連線驗證](./lora-personal-api-key-phase-a.md)
+>   - [R1：Bearer Redirect 洩漏修正](./lora-personal-api-key-phase-a-r1.md) · [R1a：空 Port 邊界修正](./lora-personal-api-key-phase-a-r1a.md)
+>   - [本機程式碼獨立核對](./lora-personal-api-key-audit.md) · [使用體驗與實際套用整合審查](./lora-personal-api-key-and-application-audit.md)
+> - 本索引的分類見 [`reports/README.md`](./README.md) §11「歷史決策與未採用方案」。以下原始內容完整保留，未刪除或改寫。
+
 ## 1. 任務目標及調查範圍
 
 為 LoRA 探索中心設計 Civitai 登入授權方案，重點比較 **Authorization Code + PKCE** 與 **Device Authorization Flow**，並評估 Windows 本機應用的 Token 安全保存、UX 流程，以及與後續 S2 模型下載的銜接。

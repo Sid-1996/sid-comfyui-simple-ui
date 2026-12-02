@@ -1,49 +1,128 @@
 # devtools/ — 驗收工具與紀錄
 
-個人工具用的驗收區，不影響正式應用（`C:\ComfyUI\simple_ui` 根目錄的檔案才是程式碼）。
+開發者工具區，不影響正式應用（根目錄的檔案才是產品程式碼）。歷史報告索引見 [`reports/README.md`](reports/README.md)；技術規範見根目錄 [`AGENTS.md`](../AGENTS.md)。
 
-## 腳本（可重複執行）
+## 先讀這段：測試環境不等於正式環境
 
-全部用 CDP 驅動本機 Chrome，不需要 npm 安裝任何套件（Node 24 內建 WebSocket）。
-每支腳本都用**獨立的臨時 Chrome profile**，不會寫入你正式瀏覽器的 localStorage。
+舊文件寫「全部用 CDP 驅動本機 Chrome」、「每支腳本都用獨立臨時 Chrome profile」、「前置條件：正式 `server.py`（7860）與 ComfyUI（8188）都要開著」——**這三句都不是全部測試的通用事實**。
 
-| 檔案 | 用途 | 執行 |
-|---|---|---|
-| `cdp_lib.mjs` | 共用 CDP 客戶端 + 版面量測函式 | （被下列腳本 import） |
-| `phase1_capture.mjs` | 1920×1080 截圖 + 三欄版面量測 | `node devtools/phase1_capture.mjs` |
-| `phase1_generate.mjs` | 實跑一次生成，驗證「生成中／生成結果／燈箱」 | `node devtools/phase1_generate.mjs` |
-| `phase11_tagname_test.mjs` | Phase 1.1 回歸測試（10 項，涵蓋 2 次真實生成） | `node devtools/phase11_tagname_test.mjs` |
-| `wd14_api_test.py` | WD14 反推後端 API 測試（17 項：格式/大小/Worker 啟動/崩潰重啟/併發/暫存清理） | `& 'C:\ComfyUI\tools\wd14-venv\Scripts\python.exe' devtools/wd14_api_test.py` |
-| `wd14_ui_test.mjs` | WD14 前端測試（17 項：版面/反推 Modal/加入標籤不覆蓋 sel 與 #pos/去重/Rating 不入提示詞） | `node devtools/wd14_ui_test.mjs` |
-| `wd14_gen_test.mjs` | 成人向圖片呈現 + 真實生成流程不受影響 + 生圖中反推仍可用 | `node devtools/wd14_gen_test.mjs` |
-| `wd14_race_test.py` | Worker 跨行程 pending 競態測試（21 項：slot 綁定 process／舊 Worker 延遲退出不污染新 Worker／崩潰後重啟） | `& 'C:\ComfyUI\tools\wd14-venv\Scripts\python.exe' devtools/wd14_race_test.py` |
-| `wd14_tmpfile_test.py` | 暫存圖生命週期測試（9 項：成功即刪／逾時保留／崩潰保留／TTL 清理） | `& 'C:\ComfyUI\tools\wd14-venv\Scripts\python.exe' devtools/wd14_tmpfile_test.py` |
-| `wd14_ui_429_test.mjs` | 429 忙碌提示測試（10 項：忙碌文案不冠「反推失敗」＋其他錯誤分類不變） | `node devtools/wd14_ui_429_test.mjs` |
-| `wd14_perf_test.py` | 效能量測（執行緒上限／待機與生圖中延遲／Worker RSS），**不屬於回歸測試** | `& 'C:\ComfyUI\tools\wd14-venv\Scripts\python.exe' devtools/wd14_perf_test.py` |
+現況分成幾類：
 
-前置條件：`server.py`（7860）與 ComfyUI（8188）都要開著。
+- **純資料／原始碼檢查**：`node` 直接跑，不開瀏覽器、不連任何服務，只讀程式碼或抽區段執行。
+- **隔離 API 測試**：Python 自己起 mock ComfyUI／mock Civitai 與臨時 server（127.0.0.1 隨機 port），不碰正式 7860／8188。
+- **隔離 E2E**：用 mock + 獨立 Port（例如 7861/18188/18189）+ 獨立 headless Chrome profile，不碰使用者 Chrome。
+- **正式環境 E2E／量測**：少數舊腳本真的連正式 7860，且會真實生成（佔用 GPU）；執行前要格外確認。
+- **WD14 測試**：需要本機另架的 WD14 Worker／venv，公開 Repo 不含；部分會真實反推（CPU）或真實生成。
 
-> 腳本網址上的 `?v=N` 只是快取保險。server.py 對 `.html/.css/.js/.json` 一律送
-> `Cache-Control: no-store`，所以重新載入就會拿到最新檔案。
+> 不需要為了文件完整性執行大量測試。依修改範圍挑幾支跑即可；歷史報告的測試數字是**當時快照**，不是目前所有測試的固定數量。
 
-## 紀錄
+## 1. Node 純資料與核心邏輯測試
 
-`phase1_final_review/` 下的 `_*.json` 是驗收量測原始資料（純文字、會進版控）：
+不開瀏覽器、不連服務、不碰 GPU。命令都在 repo 根目錄執行。
 
-- `_measurements.json` — Phase 1 三種狀態的 1920×1080 版面數值
-- `_gen_report.json` — 生成流程驗收（分類數量、進度、燈箱）
-- `_phase11_test_report.json` — Phase 1.1 的 10 項測試結果
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `prompt_core_test.mjs` | PromptEntry 14 欄位、品質詞、negative 解析、Composer 組裝；用 `vm` 載入 `prompt_core.js` | `node devtools/prompt_core_test.mjs` | 只需 Node；無服務、無 mock、無 port |
+| `wd14_preview_test.mjs` | 反推加入前的预览 planner（正規化、去重、不覆蓋既有文字） | `node devtools/wd14_preview_test.mjs` | 從 `app.js` 抽區段執行；無服務、無 GPU |
 
-`wd14_review/` 是 Task 2（圖片反推）的驗收紀錄：
+## 2. Prompt Composer／整合契約測試
 
-- `wd14_ui_test_report.json` — 前端 17 項測試結果
-- `wd14_gen_test_report.json` — 生成流程與成人向呈現測試結果
-- `wd14_ui_429_test_report.json` — 429 忙碌提示 10 項測試結果
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `prompt_integration_contract_test.mjs` | 檢查 `app.js`／`tags.js`／`index.html` 的生成、snapshot、preview、history 區段是否與 Composer 契約一致（含 script 順序） | `node devtools/prompt_integration_contract_test.mjs` | 只讀原始碼；無服務、無 port |
 
-## 保留在磁碟、不進版控
+## 3. History／分類套用測試
 
-- `phase1_final_review/*.png` — 驗收截圖，由 `phase1_capture.mjs` 重新產生
-- `wd14_review/*.png` — 反推 Modal 截圖，由 `wd14_ui_test.mjs` 重新產生
-- `phase1_ui_review.pdf` — Phase 1 視覺驗收 PDF
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `history_reuse_test.mjs` | 文字／完整還原分流、確認流程、snapshot 與生成整合；用假 localStorage | `node devtools/history_reuse_test.mjs` | 純資料 + stub storage；無服務 |
+| `category_apply_test.mjs` | 分類套用 planner 純資料（搭配真正的 `tag_categories.js`） | `node devtools/category_apply_test.mjs` | 不開瀏覽器、不連 ComfyUI |
+| `category_apply_ui_test.mjs` | 分類套用 UI 層：渲染、事件、XSS 轉義、單次提交、不碰 neg／設定 | `node devtools/category_apply_ui_test.mjs` | 極小 DOM stub；無瀏覽器、無服務 |
 
-（規則寫在根目錄 `.gitignore`；要納入版控就把對應行刪掉。）
+## 4. LoRA Migration／核心／Trigger Words 測試
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `lora_migration_test.mjs` | v1→v2 交易、backup/quarantine/retry、M1–M8 非物件列原始 JSON 保全 | `node devtools/lora_migration_test.mjs` | `vm` + 假 storage/crypto；無服務 |
+| `lora_core_test.mjs` | LoRA 正規化、權重、Trigger Words 清理、snapshot、Workflow 串接（含 0/1/多 LoRA） | `node devtools/lora_core_test.mjs` | 從 `app.js` 抽 `LORA_CORE` 區段；無瀏覽器、無 ComfyUI |
+| `lora_trigger_words_ui_test.mjs` | Trigger Words／作者建議 UX 的原始碼契約檢查（`app.js`、`app.css`、`server.py`） | `node devtools/lora_trigger_words_ui_test.mjs` | 靜態檢查；無瀏覽器、無服務 |
+
+## 5. Civitai Explorer／Personal API Key 測試
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `lora_explorer_core_test.mjs` | 探索中心純資料：Checkpoint 辨識、排序、圖片安全分類、版本 URL | `node devtools/lora_explorer_core_test.mjs` | 從 `app.js` 抽 `CIVITAI_CORE`；不連 Civitai |
+| `lora_explorer_api_test.py` | 探索中心後端路由（status/search/version），驗證 nsfw/cursor/錯誤分類 | `python devtools/lora_explorer_api_test.py` | 自起 mock Civitai + mock ComfyUI + 臨時 server（隨機 port）；**不連真實 Civitai／正式 7860/8188** |
+| `lora_personal_key_test.py` | 個人 API Key：DPAPI 保存、status/set/test/remove、Bearer 與 redirect 安全；用假金鑰 | `python devtools/lora_personal_key_test.py` | 臨時 `DATA_DIR` + mock Civitai + 隨機 port；**不呼叫真實 Civitai、不用真實 Key** |
+| `lora_personal_key_ui_test.mjs` | Key UI 靜態檢查：輸入框型態、清除、同源 header、不得寫 localStorage/URL | `node devtools/lora_personal_key_ui_test.mjs` | 只讀原始碼；無瀏覽器、無服務 |
+
+> 以上都不需要使用者提供 Civitai API Key；任何真實憑證都不得進入測試、fixture 或報告。
+
+## 6. Python API／Mock 測試
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `lora_api_test.py` | `/api/loras`、`/api/lora-meta` 的名稱安全、metadata 解析與錯誤分類 | `python devtools/lora_api_test.py` | 自起 mock ComfyUI + 臨時 server（隨機 port）；不碰正式服務與模型 |
+| `test_output_dir_config.py` | 輸出資料夾設定 B1/B2/B3 與並行保存競態 | `python devtools/test_output_dir_config.py` | 模組隔載入 + 暫存目錄；不連服務、不讀正式輸出 |
+| `lora_mock_comfy.py` | **測試用 helper**：假 ComfyUI（`/models/loras`、`/prompt`、`/history` 等） | `python devtools/lora_mock_comfy.py --port 18188` | 只監聽 127.0.0.1；無 GPU；供 E2E 搭配 |
+| `lora_mock_civitai.py` | **測試用 helper**：假 Civitai 公開 API（`/api/v1/models`） | `python devtools/lora_mock_civitai.py --port 18189` | 只監聽 127.0.0.1；不下載、無 GPU；供 E2E 搭配 |
+
+## 7. ComfyUI LoRA 路徑測試
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `comfy_lora_paths_test.py` | `comfy_lora_paths.py` 的路徑解析器：mock process/WMI/PEB/子程序輸出 | `python devtools/comfy_lora_paths_test.py` | 不啟動服務、不碰 GPU、不連 Civitai、不建模型目錄；唯一接近真實的子程序只唯讀 import ComfyUI `folder_paths` |
+
+## 8. PowerShell 程序控制測試
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `test_ui_control_process.ps1` | `ui_control.ps1` 的停止／重複清理／狀態查詢（完整路徑比對） | `powershell -NoProfile -File devtools/test_ui_control_process.ps1` | temp 中副本 + 全覆寫 Port／程序查詢／Start/Stop-Process；**不連接、不停止正式服務** |
+| `test_ui_control_wd14.ps1` | WD14 環境變數注入與啟動參數隔離測試 | `powershell -NoProfile -File devtools/test_ui_control_wd14.ps1` | temp 副本 + mock server；不碰正式服務；會還原環境變數 |
+
+## 9. WD14 啟動環境測試
+
+這些需要本機另架的 WD14 Worker／venv（公開 Repo 不含）；依需求挑選，不要在一般驗收一次全跑。
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `wd14_api_test.py` | 後端 API：格式/大小、Worker 啟動與崩潰重啟、併發、暫存清理 | `& 'C:\ComfyUI\tools\wd14-venv\Scripts\python.exe' devtools/wd14_api_test.py` | 需本機 WD14 venv + 正式或自建 7860；會真實反推（CPU） |
+| `wd14_race_test.py` | Worker 跨行程 pending 競態、slot 綁定 process、崩潰後恢復 | `& 'C:\ComfyUI\ComfyUI_windows_portable\python_embeded\python.exe' devtools/wd14_race_test.py` | 需本機 WD14 Worker；CPU 推論，無 GPU |
+| `wd14_tmpfile_test.py` | 暫存圖生命週期：成功即刪／逾時保留／崩潰保留／TTL 清理 | `& 'C:\ComfyUI\ComfyUI_windows_portable\python_embeded\python.exe' devtools/wd14_tmpfile_test.py` | 需本機 WD14 Worker；CPU 推論 |
+| `wd14_perf_test.py` | **效能量測，非回歸測試**：執行緒上限、延遲、Worker RSS | `& 'C:\ComfyUI\tools\wd14-venv\Scripts\python.exe' devtools/wd14_perf_test.py` | 需本機 WD14 venv；會量測「生圖中反推」，可能伴隨 GPU 生圖，收取前先確認 |
+| `wd14_ui_test.mjs` | 前端：反推 Modal、加入標籤不覆蓋 `sel`/`#pos`、去重、Rating 不入提示詞 | `node devtools/wd14_ui_test.mjs` | 獨立 headless Chrome profile + 7860 + 本機 WD14；需測試圖 `C:\ComfyUI\tmp\wd14_test\general_512.png` |
+| `wd14_ui_429_test.mjs` | 429 忙碌提示與其他錯誤分類 | `node devtools/wd14_ui_429_test.mjs` | 同上；獨立 profile，不碰使用者 localStorage |
+| `wd14_gen_test.mjs` | 成人向圖片呈現、生圖流程不受影響、生圖中反推延遲 | `node devtools/wd14_gen_test.mjs` | 同上；**會真實 GPU 生成**，屬特殊測試 |
+
+## 10. UI Panel 測試
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `test_ui_panel_reporting.py` | `ui_panel.pyw` 解析 PowerShell JSON 與失敗標示 | `python devtools/test_ui_panel_reporting.py` | 不開 tkinter 視窗、不呼叫 `ui_control.ps1`、不碰正式服務 |
+
+## 11. 瀏覽器 E2E 測試
+
+`cdp_lib.mjs` 是共用 helper（最小 CDP 客戶端 + 版面量測），Node 24 內建 WebSocket，不需 npm。CDP 腳本多半用**獨立 headless Chrome profile**，不寫使用者正式 localStorage。
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `lora_ui_test.mjs` | LoRA／Prompt／Workflow／歷史／Civitai UI 的完整隔離 E2E | `node devtools/lora_ui_test.mjs --ui http://127.0.0.1:7861 --mock http://127.0.0.1:18188 --mockcv http://127.0.0.1:18189 --capture <temp>\cap.jsonl` | 先起 mock ComfyUI(18188)、mock Civitai(18189)，再以 `COMFY_URL=http://127.0.0.1:18188 SIMPLE_UI_PORT=7861 python server.py` 起隔離 UI；**不連正式 7860/8188、不碰使用者 Chrome、無 GPU** |
+| `tag_stats_runner.mjs` | 統計／收藏／正規化／跨分頁的自動化驗收 | `node devtools/tag_stats_runner.mjs` | 獨立 profile（CDP port 9777）+ 7860；生成流程用 mock fetch，**無 GPU、不碰使用者 localStorage** |
+| `phase1_capture.mjs` | 1920×1080 截圖與三欄版面量測 | `node devtools/phase1_capture.mjs` | **連正式 7860** + 獨立 profile（CDP 9555）；只量版面 |
+| `phase1_generate.mjs` | 生成中／結果／燈箱的版面驗證 | `node devtools/phase1_generate.mjs` | **連正式 7860** + 獨立 profile（CDP 9444）；**會真實生成（GPU）** |
+| `phase11_tagname_test.mjs` | 已選標籤中文名稱一致性 | `node devtools/phase11_tagname_test.mjs` | **連正式 7860** + 獨立 profile；不生成 |
+| `tag_stats_test.js` | **頁面內測試**：統計/收藏/正規化/跨分頁，生成用 mock fetch | 在頁面 main world 載入後呼叫 `window.__tagStatsTests.unit()`（或由 `tag_stats_runner.mjs` 驅動） | 需頁面；結束會還原所有 key 與 `#pos`；無 GPU |
+| `cross_tab_sync_test.js` | **頁面內測試**：storage event 跨分頁同步、避免寫入迴圈 | 在頁面 main world 載入後呼叫 `window.__syncTests.unit()` 等 | 需頁面；結束還原 localStorage；無 GPU |
+
+> `?v=N` 網址參數只是快取保險；`server.py` 對 `.html/.css/.js/.json` 送 `Cache-Control: no-store`，重新載入就會拿到最新檔案。
+
+## 紀錄與產物
+
+- `phase1_final_review/_*.json`、`wd14_review/*.json`、`reports/_tag_stats_test_report.json`：進版控的量測原始資料（純文字）。
+- `phase1_final_review/*.png`、`wd14_review/*.png`、`phase1_ui_review.pdf`：驗收截圖／PDF，規則寫在根目錄 `.gitignore`，不進版控，可由腳本重新產生。
+- `reports/`：歷史報告，見 [`reports/README.md`](reports/README.md)。報告內的 HEAD、Git status、測試數字都是**當時快照**，不是目前狀態。
+
+## 不進版控的本機資料
+
+- `C:\ComfyUI\tmp\wd14_test\`：WD14 測試圖片與輸出。
+- `reports/lora-ab-20261126/`、`reports/amora-lora-ab-20261126/`：A/B 原始生圖資料（未追蹤）。**不讀取、不移動、不刪除、不加入 Git**。

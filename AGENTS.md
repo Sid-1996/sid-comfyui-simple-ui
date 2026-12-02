@@ -1,6 +1,8 @@
 # AGENTS.md — Sid-simple-ui 開發規範（公開版）
 
 > 這份文件給 AI Coding Agent 與開發者閱讀。一般使用者請看 `README.md`。
+>
+> **本文件以目前工作區程式碼為準。** 文件的 HEAD、Git 數量、測試數字都是歷史快照；開始任務時先重新查 Git 與 CodeGraph。
 
 ## 1. 專案定位與產品目標
 
@@ -8,82 +10,142 @@ Sid-simple-ui 是 ComfyUI 的**外部極簡生圖前端**：使用者自己安�
 
 產品目標：一屏到底、只有一個主要動作、錯誤訊息用白話、沒有死路。任何修改都不得破壞「猴子也能上手」的簡單性。
 
-公開 Repo 不包含 ComfyUI、模型、WD14 Worker 或任何使用者資料。不要假設開發者本機環境存在。
+公開 Repo 不包含 ComfyUI、模型、WD14 Worker、Civitai 下載功能或任何使用者資料。不要假設開發者本機環境存在。
 
 ## 2. Repository 結構與檔案職責
 
 ```
-index.html          版面骨架（頂列 / 標籤庫 / 舞台 / 設定 / 動作列）
+index.html          版面骨架（頂列 / 標籤庫 / 舞台 / 設定 / 動作列）；同時決定 JS 載入順序
 app.css             設計 token 與全部樣式（深紫主題）
-app.js              生成流程、進度、取消、歷史、燈箱、快捷鍵（IIFE）
-tags.js             標籤庫資料與渲染，暴露 window.Tags（IIFE）
-dict.js             中文 → Danbooru 英文對照，暴露 window.Dict（IIFE）
-prompt_core.js      PromptEntry 正規化、PromptModel 與 PromptComposer（IIFE）
-lora_migration.js   LoRA localStorage v1→v2 遷移與安全備份（IIFE）
-tag_categories.js   標籤分類資料（由 index.html 載入）
+app.js              主 orchestrator：生成流程、進度、取消、歷史、燈箱、LoRA/Civitai UI、快捷鍵（IIFE）
+tags.js             標籤庫、選取/組裝/統計、標籤正規化；暴露 window.Tags（IIFE）
+dict.js             中文 → Danbooru 英文對照與轉義；暴露 window.Dict（IIFE）
+prompt_core.js      PromptModel v2 + PromptComposer：純資料層，提示詞正規化與組裝（IIFE）
+tag_categories.js   標籤分類表；暴露 window.TagCategories（IIFE）
+lora_migration.js   ui.loras v1→v2 的交易式遷移與安全備份；暴露 window.LoraMigration（IIFE）
+comfy_lora_paths.py Windows 唯讀重建 ComfyUI LoRA 搜尋路徑（Phase B1；不下載、不碰 GPU）
 r18.json            成人標籤資料
-server.py           標準庫 HTTP 伺服器：靜態檔 + /comfy 代理 + /ws 隧道 + API
+server.py           標準庫 HTTP 伺服器：靜態檔 + /comfy 代理 + /ws 隧道 + 所有 /api 路由
 assets/             介面圖片與 icon
-devtools/           開發者驗收工具與報告，不是一般使用者流程
+devtools/           開發者測試工具與歷史報告，不是一般使用者流程；見 devtools/README.md
 gen_assets.py       一次性產生介面素材的工具
 ui_control.ps1 /
 ui_panel.pyw /
 ui_panel.ps1        開發者本機輔助控制台，含環境專屬路徑；公開使用者不要使用
+SECURITY.md         安全政策入口
+LICENSE             Fair AI Public License 1.0-SD
 ```
 
-`index.html` 依序載入 `dict.js`、`tags.js`、`tag_categories.js`、`app.js`。修改腳本載入順序前，先確認模組間的全域 API 相依性。
+`index.html` 的實際 `<script>` 順序（修改前先確認模組相依）：
+
+```
+dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → app.js
+```
+
+相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`app.js` 消費以上全部全域，必須最後載入。
 
 ## 3. 技術架構
 
 - 前端：原生 HTML / CSS / JavaScript，沒有框架、沒有 build step、沒有外部 CDN 或外部字型。
-- 後端：`server.py` 只用 **Python 標準庫**；不引入第三方 Python 套件。
-- 各 JS 檔案以 IIFE 包裹，透過 `window.Tags` / `window.Dict` 對外提供既有 API。
+- 後端：`server.py` 只用 **Python 標準庫**；`comfy_lora_paths.py` 也只用標準庫（Windows only）。
+- 各 JS 檔案以 IIFE 包裹，透過 `window.*` 對外提供 API；`prompt_core.js` 與 `lora_migration.js` 是**純資料層**，不碰 DOM、不碰 localStorage、不發網路請求。
 - 不任意引入 React、Vue、其他前端框架、Build System、外部字型或 CDN。
 
-## 4. 前端模組與既有 API
+## 4. 前端模組、全域 API 與相容性
 
-- `window.Dict` 提供 `DICT`、`tr()`、`leftover()`、`esc()`；`app.js` 用 `Dict.esc()` 做輸出轉義。
-- `window.Tags` 提供標籤渲染與操作（例如 `init()`、`buildPrompt()`、`applyRandomCombo()`、`snapshot()`、`restore()`、`clear()`、`addTags()`、`matchTag()`、`tagZh()`、`isAdult()`、`learn()`、`recordGeneration()`、`syncFromStorage()`、`hasContent()`）。
-- 產生動態 HTML 時必須沿用 `Dict.esc()` 或同等轉義，避免 XSS。
-- CSS 優先沿用 `app.css` 開頭的設計變數，不要到處寫死顏色、圓角與間距。
-- 保持既有快捷鍵、彈窗（dialog）、燈箱與互動流程。目前快捷鍵包含 `Ctrl/Cmd+Enter` 生成、`Esc` 關閉最上層視窗（生成中連按兩次才取消）、`/` 聚焦搜尋、`?` 顯示說明、燈箱中 `←` / `→` 切換圖片。
-- Hover 不得改變元素尺寸（曾因英文標籤展開造成閃爍）。要顯示額外資訊請用 tooltip 或固定空間。
-- 保持「一屏不捲動」：`html/body` 不應出現捲軸；內部 `.tags`、`.stage-body` 可各自捲動。
-- 只用系統字（微軟正黑體），不引入外部字型。
+| 順序 | 檔案 | 職責 | 對外全域 | 依賴 |
+|---|---|---|---|---|
+| 1 | `dict.js` | 中英對照表、`tr()`、`leftover()`、`esc()` | `window.Dict = { DICT, tr, leftover, esc }` | 無 |
+| 2 | `prompt_core.js` | PromptEntry 正規化、PromptModel v2、單一組裝入口 `compose()`、品質詞白名單 | `window.PromptModel`、`window.PromptComposer` | 無（`Dict` 由呼叫端注入） |
+| 3 | `tags.js` | 標籤渲染、選取、snapshot/restore、學習、個人統計與收藏、跨分頁同步 | `window.Tags` | `Dict`、`PromptComposer`（必要）；`TagCategories`（選用，有防衛檢查） |
+| 4 | `tag_categories.js` | 分類表（`of()`、`list()` 等） | `window.TagCategories`（`Object.freeze`） | 無 |
+| 5 | `lora_migration.js` | 交易式讀寫、備份寫入、quarantine、確認還原；寫入後讀回驗證 | `window.LoraMigration`（含 `keys`） | 無（storage 由呼叫端注入） |
+| 6 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
 
-## 5. 後端架構及 API 路由
+API 摘要（修改時沿用既有簽章）：
 
-`server.py` 沿用 `http.server` + `socketserver.ThreadingMixIn` 的標準庫伺服器，所有路由集中在上層 handler 分派：
+- `window.Dict`：`DICT`、`tr()`、`leftover()`、`esc()`；動態 HTML 必須用 `esc()` 或同等轉義避免 XSS。
+- `window.PromptModel`：`derive()`、`translateWithFragments()`。
+- `window.PromptComposer`：`derivePromptModel()`、`compose()`、`isQualityWord()`、`qualityWords()` 等；**Prompt 組裝只走這個入口**，不要在 app.js 另寫一套。
+- `window.Tags`：標籤操作與統計，例如 `init()`、`buildPrompt()`、`applyRandomCombo()`、`snapshot()`、`selected()`、`restore()`、`addTags()`（**增量，不覆蓋**）、`matchTag()`、`tagZh()`、`isAdult()`、`learn()`、`recordGeneration()`、`syncFromStorage()`、`syncStatsFromStorage()`、`toggleFavorite()`、`isFavorite()`、`statsSnapshot()`、`statsKeys()`、`canonicalTag()`、`hasContent()`。
+- `window.TagCategories`：分類查詢（例如 `of()`）。
+- `window.LoraMigration`：`safeSetJSON()`、`replaceJSON()`、`parseBackup()`、`writeRequests()`、`readAndMigrate()`、`saveState()`、`confirmBackup()`、`validateRecord()`、`keys`（`lora` / `backup` / `corrupt`）。
 
-- `GET /`：靜態首頁；其他不存在的前端路由一律回退到 `index.html`。
-- `GET/POST /comfy/*`：透明代理到 `COMFY_URL`。
-- `GET /ws`：WebSocket 隧道（需 `Sec-WebSocket-Key`）。
-- `GET /api/status`：回傳 `comfy`、`output`、`external`、`output_ok`、`output_error`。
-- `POST /api/check`：檢查歷史圖片是否仍存在（向 ComfyUI 的 `/view` 發 HEAD）。
-- `POST /api/delete`：刪圖；必須通過路徑、類型及 SHA-256 內容比對。
-- `POST /api/reverse`：WD14 反推（選用）。
-- `GET /open-output`、`POST /start-comfy`：均由輸出資料夾 / `COMFY_LAUNCH_CMD` 控制。
-- `POST /api/output-dir`：由介面設定輸出資料夾；body 為 `{"path": "<absolute path>"}`。只接受帶 `X-SimpleUI: 1` 的同源請求（Origin 存在時也必須匹配本頁 host），避免跨站竄改本機路徑。
-- 輸出資料夾來源：啟動環境變數 `COMFY_OUTPUT_DIR`（有明確設定但無效時保持錯誤，**不回退**到保存設定）→ 未設定時才讀使用者資料目錄的 `output_dir.txt` → 未設定。三種來源共用同一套驗證（絕對路徑、存在、可讀寫、非磁碟根、不在 Repo 內、不與 `WD14_TMP` 重疊）。介面設定立即更新全域 `OUTPUT_DIR`；保存寫入失敗時 API 回 `persisted:false` 與 `OUTPUT_NOT_PERSISTED`，前端明確提示重啟後可能失效，不假裝永久保存成功。
-- 設定輸出資料夾時不得放寬既有安全檢查：路徑必須絕對、存在、可讀寫、不是磁碟根、不在 Repo 內、不與 `WD14_TMP` 重疊；刪圖仍須通過 SHA-256 內容比對。
+相容性注意：
 
-規則：
+- 調整載入順序前，先確認上述依賴；`dict.js` 與 `prompt_core.js` **不能**排在 `tags.js` 之後。
+- `Tags.restore()` 會切到手動排序以保留快照順序；`Tags.addTags()` 才是增量加入。兩者用途不同，不可互換。
+- 舊快照可能缺少 `autoTrigger`、`personalTriggers` 等欄位；讀取時須保留預設值（缺 `autoTrigger` 視為啟用）。
+- 保持既有快捷鍵與互動：`Ctrl/Cmd+Enter` 生成、`Esc` 關閉最上層視窗（生成中連按兩次才取消）、`/` 聚焦搜尋、`?` 顯示說明、燈箱 `←`/`→` 切圖。
+- 保持「一屏不捲動」與 hover 不改變元素尺寸（英文標籤展開曾造成閃爍）。
+- 只用系統字（微軟正黑體），CSS 優先沿用 `app.css` 開頭的設計變數。
 
-- JSON 回應優先使用既有 `_json(code, obj)`；原始位元組（圖片、靜態檔）沿用 `_send()`。
-- 新增路由遵循既有 `do_GET` / `do_POST` 分派方式，不要把邏輯散到各處。
-- 靜態檔遵守副檔名白名單 `ALLOWED`，並使用 `realpath()` + `commonpath()` 做目錄邊界檢查；例外一律拒絕。
-- 外部輸入（query、POST body、圖片、路徑）都必須驗證。
-- 錯誤回應應包含適當 HTTP status、穩定錯誤 `code` 與白話中文 `error`；不要破壞既有 API 回傳格式。
+## 5. 後端 API 路由（`server.py`）
 
-## 6. ComfyUI HTTP 代理與 WebSocket 資料流
+伺服器沿用 `http.server` + `socketserver.ThreadingMixIn`，路由集中在 `do_GET` / `do_POST` 分派。新增路由比照辦理，不要把邏輯散到各處。
 
-- 前端**不得**直接連接 ComfyUI（例如直連 `ws://127.0.0.1:8188`）；ComfyUI 有同源檢查，會回 403。
-- HTTP 一律走同源的 `/comfy/*`，由 `server.py::_proxy()` 轉送。
-- WebSocket 一律走同源的 `/ws?clientId=...`，由 `_ws_tunnel()` 轉發，並改寫 Host / Origin。
-- `_ws_tunnel()` 必須保留握手後剩餘 bytes 的轉送，以及客戶端在握手階段已送出資料的補送；WS frame 必須原封不動，不解碼、不重組。
-- ComfyUI 位址沿用 `COMFY_URL` 機制（只接受本機 loopback）。不要新增第二套位址來源，也不要偷偷回退到固定 Port。
-- 不得任意更改固定生圖 Workflow、節點或生成參數。目前 Workflow（在 `app.js` 的 `wf()`）固定使用 `CheckpointLoaderSimple`、`CLIPTextEncode` ×2、`EmptyLatentImage`、`KSampler`、`VAEDecode`、`SaveImage` 等節點，輸出從節點 `"7"` 讀取。
-- 前端使用的 ComfyUI 端點包含 `/system_stats`、`/object_info/CheckpointLoaderSimple`、`/prompt`、`/history/<pid>`、`/view`、`/queue`、`/interrupt`。
+### 5.1 已確認的現行路由
+
+| Method | 路徑 | Handler | 參數 / 行為 |
+|---|---|---|---|
+| GET | `/` 等其他前端路徑 | `_static()` | 首頁；不存在的前端路由回退到 `index.html`；副檔名白名單 `ALLOWED` + `realpath()`/`commonpath()` 邊界檢查 |
+| GET/POST | `/comfy/*` | `_proxy()` | 透明代理到 `COMFY_URL` |
+| GET | `/ws?clientId=...` | `_ws_tunnel()` | WebSocket 隧道，需 `Sec-WebSocket-Key`，改寫 Host/Origin |
+| GET | `/open-output` | 內聯 | `os.startfile(OUTPUT_DIR)`；未設定回 409 `OUTPUT_DIR_UNSET` |
+| GET | `/api/status` | 內聯 | 回 `{comfy, output, external, output_ok, output_error}` |
+| GET | `/api/loras` | `_loras()` | 讀 ComfyUI 原生 `/models/loras`；回 `{ok, comfy, count, loras:[{name, display, sub}]}`；離線 503 `COMFY_OFFLINE` |
+| GET | `/api/lora-meta?name=...` | `_lora_meta()` | 讀 safetensors metadata（觸發詞/base model）；缺 name 400 `LORA_NAME_INVALID`、找不到 404 `LORA_NOT_FOUND`、無 metadata 回 200 `meta:null` + `NO_METADATA` |
+| GET | `/api/civitai/status?ckpt=...` | `_civitai_status()` | `identify_checkpoint(ckpt)`；回 `{ok, checkpoint, error?}`；ckpt 不合法 400 `CHECKPOINT_NAME_INVALID`。**匿名**，不碰 API Key |
+| GET | `/api/civitai/search?q=&sort=&period=&nsfw=&cursor=` | `_civitai_search()` | Civitai 公開模型搜尋；`q` 1–200 字、`sort`/`period` 白名單、`nsfw` 布林、`cursor` 分頁；回 `{ok, items, nextCursor, count}`。**匿名** |
+| GET | `/api/civitai/version?id=...` | `_civitai_version()` | `id` 必須 1–10 位數字；查單一版本的 `trainedWords`／圖片；回 `{ok, version}`；404 `CIVITAI_VERSION_NOT_FOUND`。**匿名** |
+| GET | `/api/civitai/key/status` | `_civitai_key_status()` | 唯讀；回 `{ok, configured, error}`，**永不回傳 Key 或密文** |
+| POST | `/api/check` | `_check_files()` | body `{"files":[...]}`；向 ComfyUI `/view` 發 HEAD 檢查是否存在；ComfyUI 沒開時全部當「還在」，避免誤刪歷史 |
+| POST | `/api/delete` | `_delete_file()` | 路徑邊界 + 類型 `output` + ComfyUI `/view` GET 串流 SHA-256 內容比對；任一不符即取消刪除 |
+| POST | `/api/reverse` | `_reverse()` | WD14 反推（選用），見 §7 |
+| POST | `/api/output-dir` | `_set_output_dir()` | body `{"path":"<絕對路徑>"}`；需 `X-SimpleUI: 1` + Origin 同 host 白名單；回 `persisted:false` + `OUTPUT_NOT_PERSISTED` 表示已生效但保存失敗 |
+| POST | `/start-comfy` | 內聯 | 由 `COMFY_LAUNCH_CMD` 啟動；外部 ComfyUI 模式回 409 `EXTERNAL_COMFY` |
+| POST | `/api/civitai/key` | `_civitai_key_set()` | body `{"key":"..."}`；`X-SimpleUI` + Origin 守衛；長度 8–512 且只含可列印 ASCII；DPAPI 加密寫入本機；400 `KEY_INVALID` / 500 `KEY_SAVE_FAILED` |
+| POST | `/api/civitai/key/test` | `_civitai_key_test()` | 讀本機金鑰，以 Bearer 呼叫固定官方 `/me`；只回 whitelist `{ok, username, tier}`，**不回 id/email/原始 body/Key**；409 `KEY_NOT_SET` |
+| POST | `/api/civitai/key/remove` | `_civitai_key_remove()` | 刪除本機金鑰檔；需同源守衛；回 `{ok, configured:false}` |
+
+`/api/check`、`/api/reverse`、`/start-comfy` 用 GET 會回 405 `use POST`；未列出的 POST 路徑回 404。
+
+### 5.2 路由規則
+
+- JSON 回應優先 `_json(code, obj)`；原始位元組（圖片、靜態檔）用 `_send()`。
+- 錯誤回應包含適當 HTTP status、穩定 `code` 與白話中文 `error`，不要破壞既有格式。
+- 外部輸入（query、POST body、圖片、路徑）都要驗證；拒絕時不要部分寫入。
+- 輸出資料夾來源：`COMFY_OUTPUT_DIR`（明確設定但無效時保持錯誤，**不回退**）→ 未設定才讀 `output_dir.txt` → 未設定。三種來源共用驗證（絕對、存在、可讀寫、非磁碟根、不在 Repo 內、不與 `WD14_TMP` 重疊）。
+
+## 6. ComfyUI 代理、WebSocket 與生圖 Workflow
+
+### 6.1 代理與資料流
+
+- 前端**不得**直連 ComfyUI（例如 `ws://127.0.0.1:8188`）：ComfyUI 有同源檢查會回 403。
+- HTTP 走同源 `/comfy/*`，由 `_proxy()` 轉送；WebSocket 走同源 `/ws?clientId=...`，由 `_ws_tunnel()` 轉發並改寫 Host/Origin。
+- `_ws_tunnel()` 必須保留握手後剩餘 bytes 與握手階段已送出資料的補送；WS frame 原封不動。
+- ComfyUI 位址只用 `COMFY_URL`（loopback only），不要新增第二套來源或偷偷回退固定 Port。
+- 前端使用的 ComfyUI 端點：`/system_stats`、`/object_info/CheckpointLoaderSimple`、`/prompt`、`/history/<pid>`、`/view`、`/queue`、`/interrupt`，以及 `/models/loras`、`/view_metadata/loras`。
+
+### 6.2 生圖 Workflow（基礎 + 動態 LoRA）
+
+基礎 Workflow 在 `app.js::wf()`，固定節點：
+
+```
+"1" CheckpointLoaderSimple → "2"/"3" CLIPTextEncode → "4" EmptyLatentImage
+→ "5" KSampler → "6" VAEDecode → "7" SaveImage（輸出從 "7" 讀取）
+```
+
+`loraApplyToWorkflow(nodes, loras)` 會在**新建好的** Workflow 上動態串接 `LoraLoader`：
+
+- **0 個 LoRA：**原封不動回傳，與舊版完全等效。
+- **1 個或多個：**依使用者加入順序，從現有最大節點 id + 1 開始新增 `LoraLoader`；每一節把上一節的 `model`/`clip` 接下去，最後把 `nodes["2"]`、`nodes["3"]` 的 `clip` 與 `nodes["5"]` 的 `model` 改為鏈尾。
+- 正面與負面**共用同一條 CLIP 鏈**，KSampler 用最後的 MODEL。
+- 權重：`strength_model` / `strength_clip` 各自經過 `loraWeight()` 正規化；沒有分別設定時共用 `strength`。LoRA 節點上限由 `LORA_LIMIT`（100）約束。
+- **Trigger Words 不進 Workflow 節點**：由 `loraTokensFromSnapshot()` 從快照取出 `autoTrigger !== false` 的 `personalTriggers`，跨 LoRA 去重後由 PromptComposer 併入提示詞；快照仍完整保存所有觸發詞（即使不自動加入），以供歷史還原。作者建議是「目前 metadata」，不進快照／歷史。
+- 快照與歷史：`snapshotNow()` 把 `sel`、`pos/neg`、`entries`、`promptModel`、`loras`、尺寸/種子等一次取出；`ui.gallery` 的每筆記錄附带的 `loras` 就是 `loraSnapshot()` 結果，因此「重複使用」能還原 LoRA 與觸發詞。
+
+> 「Workflow 永遠固定」是舊描述；正確說法是**基礎 Workflow 固定，LoRA 節點依選取動態擴展**。
 
 ## 7. WD14 選用功能及 Worker 邊界
 
@@ -92,25 +154,55 @@ ui_panel.ps1        開發者本機輔助控制台，含環境專屬路徑；公
 - 未設定 WD14 環境變數時，`/api/reverse` 回 503 `WD14_NOT_CONFIGURED`；真正執行期故障才用 `WORKER_ERROR`，不要混為一談。
 - EVA02 與 ViT v3 各自使用獨立設定，不可因其中一套不存在而誤用另一套。
 - WD14 一律使用 `CPUExecutionProvider`；**不可為 WD14 使用 GPU**，以免影響 ComfyUI 生圖。
-- 暫存圖放在 Sid-simple-ui 自己管理的使用者資料目錄；清理只針對本程式命名格式的過期檔案，且不遞迴、不追蹤 symlink 逃逸。
+- 暫存圖放在 Sid-simple-ui 自己管理的使用者資料目錄；成功即刪，逾時／崩潰保留交 TTL 清理；清理只針對本程式命名格式的過期檔案，不遞迴、不追蹤 symlink 逃逸。
 - 不要自動下載模型、建立 venv 或安裝依賴。
 
-## 8. localStorage 格式與向下相容要求
+## 8. 持久化資料契約（需要維持相容性）
 
-必須保留既有舊資料格式，未經明確需求不得改變或清空：
+只記錄**穩定契約**；短暫 UI 狀態（展開與否、Loading 旗標等）不算資料格式。
+
+### 8.1 舊版既有 key（不可改變或清空）
 
 | Key | 格式 / 說明 |
 |---|---|
-| `sel` | 已選標籤陣列 |
+| `sel` | 已選標籤陣列，元素為 `{ t: <英文標籤>, w: <權重> }` |
 | `combos` | 使用者儲存的標籤組合 |
 | `adult` | `"1"` / `"0"`，成人標籤開關 |
 | `showEn` | `"1"` / `"0"`，顯示英文標籤開關 |
 
-其他新 UI 狀態優先使用 `ui.` 前綴，例如 `ui.gallery`、`ui.settings`、`ui.genLog`、`ui.extra`、`ui.advOpen`、`ui.moreCats`、`ui.selSortMode`、`ui.learnedTags`。
+補充描述用 **`ui.extra`**；**不得重新讀取舊的 `pos` key**。
 
-補充描述使用 `ui.extra`；**不得重新讀取舊的 `pos` key**。
+### 8.2 目前正式使用的 `ui.` key
 
-不要刪除使用者設定、清空 localStorage，或改變既有 key 的資料格式。修改前先考慮舊版資料的讀取路徑。
+| Key | 格式 / 說明 |
+|---|---|
+| `ui.extra` | 補充描述純文字（`#pos`） |
+| `ui.settings` | 偏好設定（checkpoint、尺寸、張數、品質詞開關、負面詞、種子等） |
+| `ui.gallery` | 歷史陣列，最多 24 筆；每筆含 `url`、`filename`、`seed`、`w`、`h`、`sel`、`extra`、`neg`、`prompt`、`loras`、`at` |
+| `ui.genLog` | 生成診斷環形緩衝，最多 50 筆；**不是**使用者可見歷史，可丟棄 |
+| `ui.learnedTags` | 常用標籤學習；現行格式 `{general, positive, negative}` 陣列物件，仍相容舊的陣列格式 |
+| `ui.moreCats` / `ui.selSortMode` / `ui.advOpen` | `"1"`/`"0"` 或 `auto`/`manual` 等簡單 UI 狀態 |
+| `ui.loras` | LoRA 狀態 v2：`{v:2, items:[...], migration?}`。item 欄位：`name`、`display`、`strength`、`personalTriggers`、`autoTrigger`、`enabled`、`authorSuggestions`、`noTriggerNeeded`、`adoptionRecords` |
+| `ui.loras.migrationBackup` | `{v:1, backups:[BackupRecord]}`。BackupRecord 含 `backupId`(uuid v4)、`createdAt`、`reason`、`sourceKey`、`itemName`、`payload`、`status`(`pending`/`confirmed`/`discarded`)、`confirmedAt?`、`note` |
+| `ui.loras.migrationBackup.corrupt` | 備份 JSON 損壞時的原始字串救援欄位；存在時不得覆寫 |
+| `ui.tagStats` | 個人標籤統計的**可重建物化快照**：`{version:1, tags:{...}, updatedAt}` |
+| `ui.tagStats.evt.<id>` | 事件列 `{at, pos, neg}`；id 用 generation/job 識別，同任務不重複計 |
+| `ui.tagStats.fav.<encodeURIComponent(tag)>` | 收藏 `{tag, favorite, at}`；收藏只寫這個 key |
+| `ui.tagStats.broken.<timestamp>` | 格式損壞的 `ui.tagStats` 原始字串隔離區，不自動覆寫 |
+
+相容規則：
+
+- `LoraMigration` 寫入後會讀回驗證版本與筆數；失敗時保留備份、不覆寫原資料。備份狀態為 `pending` 時不要自動確認或清空。
+- `ui.tagStats` 壞掉時先搬到 `broken` 再重建；`evt`/`fav` 是唯一真相來源，`ui.tagStats` 只是快照，不可把 live evt 計數寫回快照。
+- 不要用 `Tags.restore()` 做 WD14／探索結果的增量加入；那會整組替換選取。
+- 不要刪除使用者設定、清空 localStorage 或改變既有 key 格式；修改前先想清楚舊資料的讀取路徑。
+
+### 8.3 Personal API Key（不是 localStorage）
+
+- Key **不進 localStorage、不進 DOM 持久狀態、不進 URL/query、不進任何測試 fixture 或報告**。
+- 實際保護（Windows）：`server.py` 用 DPAPI (`CryptProtectData`/`CryptUnprotectData`) 加密，原子寫入 `DATA_DIR` 底下的金鑰檔；明文只在函式區域變數中短暫存在，不快取於全域、不寫日誌。
+- 前端只拿到 `{configured, error}`；`key/status` 永不回傳 Key 或密文，`key/test` 只回白名單欄位 `username`／`tier`。
+- Agent 不得輸出、記錄、推測或保存真實憑證；不得擅自修改使用者的金鑰或相關設定。測試一律用假金鑰 + mock 服務。
 
 ## 9. UI / UX 設計規範
 
@@ -121,15 +213,26 @@ ui_panel.ps1        開發者本機輔助控制台，含環境專屬路徑；公
 - 內部區域可捲動，但整頁不捲動。
 - 18+ 內容預設隱藏，需明確開啟。
 
-## 10. 安全性與資料保護
+## 10. 安全性與資料保護（含 Civitai 整合）
+
+### 10.1 通用
 
 - 不得假設使用者本機路徑，不得把環境專屬絕對路徑寫成公開部署的必要條件。
-- 刪圖前必須保留現有安全驗證：路徑邊界、類型檢查、ComfyUI `/view` 內容比對（SHA-256）。
-- 無法確認刪除目標時不要刪除；ComfyUI 未連線時不可移除歷史紀錄。
-- 靜態檔案不得回傳 Repo 外部的檔案；路徑檢查失敗一律拒絕。
-- 不可擅自清理使用者圖片、輸出資料、設定或其他本機資料。
-- 不要在未經授權的情況下停止或重啟正式服務。
+- 刪圖前保留路徑邊界、類型檢查、ComfyUI `/view` 串流 SHA-256 內容比對；無法確認時不刪，ComfyUI 未連線時不可移除歷史紀錄。
+- 靜態檔案不得回傳 Repo 外部檔案；路徑檢查失敗一律拒絕。
+- 不可擅自清理使用者圖片、輸出資料、設定或其他本機資料；未經授權不得停止或重啟正式服務。
 - 對外連線僅限本機 loopback；不要加入遠端或 LAN ComfyUI 支援，除非有明確需求。
+
+### 10.2 Civitai / Personal API Key（以現行程式碼為準）
+
+- **本機保護：**Key 以 DPAPI 加密存於 `DATA_DIR`，原子寫入；明文不快取、不寫日誌；前端只見 `configured`／`error`。
+- **同源限制：**`/api/civitai/key`、`/api/civitai/key/test`、`/api/civitai/key/remove` 與 `/api/output-dir` 都要求 `X-SimpleUI: 1`，且 `Origin` 存在時必須是同 host 同 port 的 `http://127.0.0.1:<port>` 或 `http://localhost:<port>`；不符合回 403 `FORBIDDEN`。
+- **Bearer 附加限制：**`_civitai_auth_allowed()` 只允許 HTTPS、`civitai.com` 官方 host、port 443、無 URL 帳密；解析異常一律不附加 Bearer。目前公開搜尋、status、version **都是匿名 (`auth=False`)**；Key 僅用於 `/me` 連線測試，不得宣稱它已解鎖下載等功能。
+- **Redirect 安全：**帶 Bearer 的請求用 `_open_without_redirect()`；遇到 301/302/303/307/308 一律回 `REDIRECT_BLOCKED`，避免憑證跟著導向別的主機。
+- **圖片 URL 白名單：**Explorer 圖片只接受 `https://image.civitai.com`，port 443、無 userinfo、`..` 路徑段拒絕；只取中繼資料與縮圖網址，**不下載、不代理圖片**。
+- **不外洩憑證：**錯誤處理不回顯 HTTP body/header/Key/例外內容；`_civitai_me()` 不讀也不回 HTTPError body；侷限在白名單欄位。
+- **不授權不呼叫：**不得在測試或文件中呼叫真實 Civitai API；用 `lora_mock_civitai.py` 等 mock。不得擅自設定、測試或移除使用者的 Key。
+- **未實作不要寫成已實作：**模型下載／Download Worker／OAuth 都不在現行產品中（OAuth 是歷史設計，見 `devtools/reports/lora-oauth-s1-design.md`）。
 
 ## 11. 開發風格與修改原則
 
@@ -148,15 +251,18 @@ node --check app.js
 node --check tags.js
 node --check dict.js
 node --check tag_categories.js
+node --check prompt_core.js
+node --check lora_migration.js
 python -m py_compile server.py
+python -m py_compile comfy_lora_paths.py
 ```
 
+- 測試工具、前置條件與隔離方式見 [`devtools/README.md`](devtools/README.md)；**不要**假設所有測試都需要正式 7860 與 8188。
 - 依修改範圍執行實際測試，不要只依賴語法檢查。
 - UI 修改應盡可能透過瀏覽器操作驗證（載入、按鈕、Console 錯誤、版面不捲動）。
 - 需要隔離驗證時，使用獨立 Clone、Mock 服務與獨立 Port；不要連接正式服務。
-- 不要為了追求測試數量執行沒有價值的測試。
-- 不要大量生成圖片或佔用 GPU 進行驗收。
-- 涉及 API 回傳格式、localStorage、代理或 WS 的修改，必須做相容性回歸。
+- 不要為了追求測試數量執行沒有價值的測試；不要大量生成圖片或佔用 GPU 進行驗收。
+- 涉及 API 回傳格式、localStorage、代理、WS 或 API Key 的修改，必須做相容性回歸。
 
 ### 12.1 瀏覽器工具路由：`browse` 與 `browser` 是兩套，不可混用
 
@@ -166,11 +272,11 @@ python -m py_compile server.py
 | **`browser` 工具（`tools.browser.*`）** | OpenCode 桌面 App 內建隔離瀏覽器／檔案預覽，**不是使用者的 Chrome**，通常沒有使用者登入狀態 | 把工作區 HTML／PNG／Markdown 顯示給使用者看、App 內預覽 | 不可拿來聲稱「已在使用者瀏覽器實測」；不可用來判斷需登入頁面（會誤判成登入遮罩） |
 
 - 口訣：**看使用者真實頁面用 `browse`；在 App 裡秀檔案用 `browser`。**
-- 用 `browse` 前先看 `browse status`，必須 `connected: true` 且有已連線 browser（如 `chrome-this-computer`）；`paired-offline`／`reconnecting` 時稍後再查，不要換 `browser` 冒充已連線。
+- 用 `browse` 前先看 `browse status`，必須 `connected: true` 且有已連線 browser；`paired-offline`／`reconnecting` 時稍後再查，不要換 `browser` 冒充已連線。
 - `browse navigate` 不帶 `tab` 開新分頁並回傳 `tab`，後續呼叫都帶同一個 `tab`，結束關掉自己開的分頁；使用者借出的 `lent: true` 分頁不可動。
 - 唯讀查核開 `readOnly: true`；要舉證真的看過頁面就用 `browse screenshot`。
-- `browse.eval` 隔離世界看不到 `window.Tags`／`window.Dict`；需讀頁面自身 JS 全域（如 `window.__NEXT_DATA__`）才用 `world: "main"`。
-- 教訓：2026-11-26 查核 civitai.red 誤用 `browser`，因未登入只見「Log in to view」，差點寫出錯誤結論；改用 `browse` 後頁面完整可見。涉及真實瀏覽器／登入狀態一律 `browse`。
+- `browse.eval` 隔離世界看不到 `window.Tags`／`window.Dict`；需讀頁面自身 JS 全域才用 `world: "main"`。
+- 教訓：2026-11-26 查核 civitai.red 誤用 `browser`，因未登入只見「Log in to view」，差點寫出錯誤結論；涉及真實瀏覽器／登入狀態一律 `browse`。
 
 ## 13. 禁止事項與正式環境注意事項
 
@@ -178,8 +284,9 @@ python -m py_compile server.py
 - 不執行未經授權的 Git 寫入操作（commit、push、stage、reset、restore、stash、checkout、clean）。
 - 不停止、重啟或修改正式 ComfyUI、simple_ui、WD14 Worker 與正式環境設定。
 - 不修改模型、Workflow、輸出圖片或個人資料。
+- 不讀取、移動、刪除或版本控制兩個本機 A/B 原始資料目錄（`lora-ab-20261126/`、`amora-lora-ab-20261126/`）。
 - 不把私人開發工具、捷徑、個人維護流程、硬體數據或私人路徑寫入公開文件。
-- 不承諾尚未實作的功能（例如自動更新、遠端 ComfyUI、內建 WD14 安裝）。
+- 不承諾尚未實作的功能（例如自動更新、遠端 ComfyUI、內建 WD14 安裝、Civitai 模型下載、OAuth 登入）。
 
 ---
 
