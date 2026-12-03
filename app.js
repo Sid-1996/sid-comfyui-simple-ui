@@ -1657,6 +1657,11 @@
     $("lbRestore").title = positiveReady ? "來源：這張歷史圖片；確認後還原已保存的提示詞狀態。尺寸、步數、CFG、Seed 和模型保留。" : "這筆舊紀錄缺少完整提示詞資料，無法安全還原。";
     const caData = caHistoryData(it);
     $("lbApply").disabled = caData.source === "unavailable";
+    // 素材增量：同樣要求這張圖有可用的標籤資料（推定資料可用但需逐項確認）
+    $("lbCompose").disabled = cpSourceKind(it) === "unavailable";
+    $("lbCompose").title = cpSourceKind(it) === "unavailable"
+      ? "這筆紀錄缺少可用標籤資料，不能作為素材來源。"
+      : "從這張歷史圖片挑素材，逐次加入目前提示詞。只會新增，不會移除你已選的標籤。";
     $("lbApply").textContent = caData.source === "reconstructed" ? "分類替換（推定）" : "分類替換";
     $("lbApply").title = caData.source === "reconstructed"
       ? "推定分類資料：由歷史正向 Prompt 切分而來，請逐項確認後再套用。"
@@ -2387,6 +2392,618 @@
       "，補充描述已" + (CA.extraMode === "replace" ? "取代" : "合併");
     toast("已寫回目前提示詞：分類替換（移除 " + plan.stats.removeCount + "、加入 " + plan.stats.addCount + "）" + note, "ok");
   }
+
+  /* ==== COMPOSE_PLANNER_START ====
+     跨圖片素材增量組合：從多張歷史圖片挑標籤，逐次「增量加入」目前提示詞。
+     與 Model B（分類替換）完全獨立：Model B 以歷史圖片為基底、目前提示詞是替換來源；
+     本功能以「目前提示詞」為基底、歷史圖片只是增量來源，只會新增、絕不刪除既有內容。
+     純資料層：不碰 DOM、不碰 localStorage、不呼叫 Tags.restore()。
+     唯一寫入標籤的入口是 Tags.addTags()（增量）。 */
+  const COMPOSE_MAX_QUERY = 200;
+
+  // 同分類提醒：中性提示，不代表兩個標籤必然互斥。
+  const CP_SAME_CAT_NOTE = "同分類已有其他標籤，請確認是否適合一起使用。";
+
+  // 來源資料種類：original（原始快照）／reconstructed（推定資料）／unavailable（不可用）
+  function cpSourceKind(item) {
+    if (!item || typeof item !== "object") return "unavailable";
+    // 有 presence flag 時以 flag 為準：sel_present=0 是明確缺失，不可被舊相容路徑繞過。
+    if (Object.prototype.hasOwnProperty.call(item, "sel_present")) {
+      if (Number(item.sel_present) === 1 && Array.isArray(item.sel)) return "original";
+      if (item.category_apply_source === "reconstructed" &&
+          Array.isArray(item.category_apply_sel) && item.category_apply_sel.length) {
+        return "reconstructed";
+      }
+      return "unavailable";
+    }
+    // 舊 API 沒有 sel_present：沿用 caHistoryData() 的相容規則。
+    const legacy = caHistoryData(item);
+    return (legacy && legacy.source) || "unavailable";
+  }
+
+  function cpSourceSel(item) {
+    const kind = cpSourceKind(item);
+    if (kind === "original") return Array.isArray(item.sel) ? item.sel : [];
+    if (kind === "reconstructed") {
+      return Array.isArray(item.category_apply_sel) ? item.category_apply_sel : [];
+    }
+    return [];
+  }
+
+  // 補充描述是否可選：需要 extra_present=1 且 extra 是有效字串。
+  function cpHasExtra(item) {
+    if (!item || typeof item !== "object") return false;
+    if (Object.prototype.hasOwnProperty.call(item, "extra_present")) {
+      return Number(item.extra_present) === 1 &&
+        typeof item.extra === "string" && !!item.extra.trim();
+    }
+    // 舊 API 沒有 extra_present：有 extra 字串即可（沿用既有相容判斷）。
+    return typeof item.extra === "string" && !!item.extra.trim();
+  }
+
+  /**
+   * 計算某個來源圖片的候選與三態判定。純資料：不改任何狀態。
+   * current = { sel: 目前標籤列, posText: 目前補充描述 }
+   * opts    = { role: 角色模式, overrides: 使用者手動勾選, addedTags: 其他來源已加入的標籤 }
+   */
+  function cpPlan(source, cats, current, opts) {
+    const o = opts || {};
+    const item = (source && source.item) || {};
+    const imageId = String((source && source.image_id) || "");
+    const kind = cpSourceKind(item);
+    const currentSel = Array.isArray(current && current.sel) ? current.sel : [];
+    const posText = String((current && current.posText) || "");
+    const posKeys = new Set(rvPromptTokens(posText));
+    const currentKeys = new Set(currentSel.map(e => caNorm(e && e.t)));
+    const overrides = (o.overrides instanceof Map) ? o.overrides : new Map();
+    const addedTags = Array.isArray(o.addedTags) ? o.addedTags : [];
+
+    // 同分類既有內容：目前提示詞 + 其他來源已加入的標籤 + #pos 自由文字
+    // （只拿來提醒，不刪任何東西）
+    const byCat = new Map();
+    const pushCat = (cat, t) => {
+      if (!cat) return;
+      if (!byCat.has(cat)) byCat.set(cat, []);
+      byCat.get(cat).push(t);
+    };
+    currentSel.forEach(e => { const i = caInfo(e); pushCat(i.cat, i.t); });
+    addedTags.forEach(t => { const i = caInfo({ t: t }); pushCat(i.cat, t); });
+    // #pos 的自由文字也要納入同分類判斷：只有分類表認得的 token 才算，
+    // 未知文字不可憑空推定分類（caInfo 的 has=false → cat=unknown）。
+    posKeys.forEach(k => {
+      const i = caInfo({ t: k });
+      if (!i.has) return;
+      pushCat(i.cat, k);
+    });
+
+    const want = cats instanceof Set ? cats : new Set(Array.isArray(cats) ? cats : []);
+    const list = kind === "unavailable" ? [] : caBuildCandidates(
+      cpSourceSel(item), [], want,
+      { role: !!o.role, reconstructed: kind === "reconstructed" });
+
+    const candidates = [];
+    const seen = new Set();
+    list.forEach(c => {
+      // 只取來源圖片的候選，不混入 Model B 的「目前 Prompt 替換來源」候選
+      if (c.side !== "history") return;
+      if (!c.key || seen.has(c.key)) return;   // 同一來源內重複只留第一個
+      seen.add(c.key);
+      // 候選 ID 必須含來源 image_id：A、B 兩張圖的同名標籤勾選狀態互不污染
+      const id = imageId + "::" + c.key;
+      // 含逗號不是單一標籤，不可餵給 Tags.addTags()
+      const blocked = String(c.t || "").includes(",");
+      const exists = currentKeys.has(c.key) || posKeys.has(c.key);
+      const ambiguous = c.group === "name-possible" || c.group === "generic" ||
+        c.group === "other" || c.group === "unknown" ||
+        (!!c.group && c.group.indexOf("cross-") === 0);
+      const sameCatWith = (byCat.get(c.cat) || []).filter(x => caNorm(x) !== c.key);
+      const defaultChecked = !exists && !blocked && !!c.checked;
+      const checked = overrides.has(id) ? !!overrides.get(id) : defaultChecked;
+      candidates.push({
+        id: id, key: c.key, t: c.t, cat: c.cat, group: c.group,
+        note: c.note || caGroupNote(c.group),
+        ambiguous: ambiguous, blocked: blocked, exists: exists,
+        sameCat: sameCatWith.length > 0, sameCatWith: sameCatWith,
+        defaultChecked: defaultChecked, checked: checked,
+        w: 1   // 不繼承來源權重，一律 1
+      });
+    });
+    return {
+      kind: kind, imageId: imageId, candidates: candidates,
+      currentSel: currentSel, posText: posText
+    };
+  }
+
+  // 確認時真正會寫入的標籤（已存在／不可加入的一律跳過）
+  function cpSubmitList(plan) {
+    const add = [], skipped = [];
+    (plan && plan.candidates ? plan.candidates : []).forEach(c => {
+      if (!c.checked) return;
+      if (c.exists || c.blocked) { skipped.push(c); return; }
+      add.push(c.t);
+    });
+    return { add: add, skipped: skipped };
+  }
+
+  // 補充描述的增量合併：沿用 rvMergePrompt()，保留目前原文並去重。
+  function cpMergeExtra(posText, extraText) {
+    const t = String(extraText == null ? "" : extraText).trim();
+    if (!t) return { text: String(posText == null ? "" : posText), added: 0, skipped: 0 };
+    return rvMergePrompt(String(posText == null ? "" : posText), [t], []);
+  }
+
+  // 補充描述計畫：預設關閉（enabled=false）時完全不動目前內容。
+  function cpExtraPlan(posText, extraText, enabled) {
+    const base = String(posText == null ? "" : posText);
+    if (!enabled) return { enabled: false, text: base, added: 0 };
+    const m = cpMergeExtra(base, extraText);
+    return { enabled: true, text: m.text, added: m.added };
+  }
+
+  // 提交標籤：唯一寫入入口是 Tags.addTags()（增量）。
+  // 這裡刻意不接受 restore 之類的整組替換介面，避免誤用。
+  function cpCommitTags(addList, tags) {
+    const t = tags || (typeof window !== "undefined" ? window.Tags : null);
+    if (!t || typeof t.addTags !== "function") return 0;
+    if (!addList || !addList.length) return 0;
+    return t.addTags(addList) || 0;
+  }
+
+  function cpStats(plan) {
+    const s = { add: 0, exists: 0, blocked: 0, ambiguous: 0, sameCat: 0, total: 0 };
+    (plan && plan.candidates ? plan.candidates : []).forEach(c => {
+      s.total++;
+      if (c.exists) s.exists++;
+      else if (c.blocked) s.blocked++;
+      else if (c.checked) s.add++;
+      if (c.ambiguous) s.ambiguous++;
+      if (c.sameCat) s.sameCat++;
+    });
+    return s;
+  }
+  /* ==== COMPOSE_PLANNER_END ==== */
+
+  /* ==== COMPOSE_UI_START ====
+     「加入素材（增量）」：獨立 modal、獨立狀態（COMPOSE）。
+     不碰 S.hist／S.histModal*（歷史搜尋）、不碰 CA（Model B）、不新增 localStorage key。 */
+  const COMPOSE = {
+    sources: [],            // [{ image_id, filename, url, item, kind, added: [] }]
+    activeId: null,
+    cats: new Set(),
+    role: false,
+    presetKey: "",
+    overrides: new Map(),   // 候選 ID → 使用者手動勾選（候選 ID 含來源 image_id）
+    extraInclude: false,
+    // 來源搜尋：自己的 query／items／cursor／loading／seq，不污染既有歷史搜尋狀態
+    q: "", items: [], cursor: null, loading: false, seq: 0, error: ""
+  };
+  const CP_PRESETS = [
+    ["role", "只要角色", ["character"], true],
+    ["clothing", "只要服裝", ["clothing"], false],
+    ["pose", "只要姿勢", ["pose"], false]
+  ];
+  const CP_LABELS = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  let CP_PLAN = null;   // 目前來源的計畫（重繪時更新，供勾選切換使用）
+
+  function cpLabel(i) { return CP_LABELS[i] || ("#" + (i + 1)); }
+  function cpActiveSource() {
+    for (const s of COMPOSE.sources) if (s.image_id === COMPOSE.activeId) return s;
+    return null;
+  }
+  function cpAddedTags() {
+    const out = [];
+    COMPOSE.sources.forEach(s => (s.added || []).forEach(t => out.push(t)));
+    return out;
+  }
+  function cpFindItem(imageId) {
+    for (const it of COMPOSE.items) if (it && it.image_id === imageId) return it;
+    return null;
+  }
+
+  function cpAddSource(item, silent) {
+    if (!item || typeof item !== "object") return false;
+    const kind = cpSourceKind(item);
+    if (kind === "unavailable") {
+      if (!silent) toast("這筆紀錄缺少可用標籤資料，不能作為素材來源", "warn", 5000);
+      return false;
+    }
+    const imageId = String(item.image_id || "");
+    if (!imageId) return false;
+    if (COMPOSE.sources.some(s => s.image_id === imageId)) {
+      if (!silent) toast("這張圖已經是來源了", "warn", 4000);
+      return false;
+    }
+    COMPOSE.sources.push({
+      image_id: imageId,
+      filename: String(item.filename || ""),
+      url: String(item.url || ""),
+      item: item, kind: kind, added: []
+    });
+    COMPOSE.activeId = imageId;
+    COMPOSE.extraInclude = false;
+    return true;
+  }
+
+  function cpRemoveSource(imageId) {
+    const i = COMPOSE.sources.findIndex(s => s.image_id === imageId);
+    if (i < 0) return;
+    const removed = COMPOSE.sources[i];
+    COMPOSE.sources.splice(i, 1);
+    // 只清除該來源自己的候選狀態；其他來源與已加入的提示詞內容都不動
+    Array.from(COMPOSE.overrides.keys())
+      .filter(k => k.indexOf(imageId + "::") === 0)
+      .forEach(k => COMPOSE.overrides.delete(k));
+    if (COMPOSE.activeId === imageId) {
+      COMPOSE.activeId = COMPOSE.sources.length ? COMPOSE.sources[0].image_id : null;
+      COMPOSE.extraInclude = false;
+    }
+    cpRender();
+    const n = (removed && removed.added || []).length;
+    toast(n ? ("已移除來源；先前加入的 " + n + " 個標籤仍保留在目前提示詞") : "已移除來源", "ok", 5000);
+  }
+
+  async function cpSearch(query) {
+    const q = String(query == null ? "" : query).trim().slice(0, COMPOSE_MAX_QUERY);
+    const seq = ++COMPOSE.seq;          // 競態保護：舊查詢晚到時丟棄
+    COMPOSE.q = q;
+    COMPOSE.error = "";
+    if (!q) {
+      COMPOSE.items = []; COMPOSE.cursor = null; COMPOSE.loading = false;
+      cpRender();
+      return;
+    }
+    COMPOSE.loading = true;
+    cpRender();
+    try {
+      const qs = new URLSearchParams({ limit: "30", q: q });
+      const j = await historyApi("/api/history?" + qs.toString());
+      if (COMPOSE.seq !== seq) return;
+      const h = j.history || {};
+      COMPOSE.items = h.items || [];
+      COMPOSE.cursor = h.nextCursor || null;
+    } catch (e) {
+      if (COMPOSE.seq !== seq) return;
+      COMPOSE.error = e.message || String(e);
+      COMPOSE.items = [];
+      COMPOSE.cursor = null;
+    } finally {
+      if (COMPOSE.seq === seq) { COMPOSE.loading = false; cpRender(); }
+    }
+  }
+
+  async function cpSearchMore() {
+    if (COMPOSE.loading || !COMPOSE.cursor || !COMPOSE.q) return;
+    const seq = ++COMPOSE.seq;
+    COMPOSE.loading = true;
+    cpRender();
+    try {
+      const qs = new URLSearchParams({ limit: "30", q: COMPOSE.q, cursor: COMPOSE.cursor });
+      const j = await historyApi("/api/history?" + qs.toString());
+      if (COMPOSE.seq !== seq) return;
+      const h = j.history || {};
+      const seen = new Set(COMPOSE.items.map(x => x.image_id));
+      (h.items || []).forEach(it => { if (!seen.has(it.image_id)) COMPOSE.items.push(it); });
+      COMPOSE.cursor = h.nextCursor || null;
+    } catch (e) {
+      if (COMPOSE.seq !== seq) return;
+      COMPOSE.error = e.message || String(e);
+    } finally {
+      if (COMPOSE.seq === seq) { COMPOSE.loading = false; cpRender(); }
+    }
+  }
+
+  function cpToggleCat(cat) {
+    if (COMPOSE.cats.has(cat)) COMPOSE.cats.delete(cat); else COMPOSE.cats.add(cat);
+    COMPOSE.presetKey = "";
+    if (!COMPOSE.cats.has("character")) COMPOSE.role = false;
+    cpRender();
+  }
+
+  function cpPreset(key) {
+    const p = CP_PRESETS.find(x => x[0] === key);
+    if (!p) return;
+    COMPOSE.presetKey = key;
+    COMPOSE.role = !!p[3];
+    COMPOSE.cats = new Set(p[2]);
+    cpRender();
+  }
+
+  function cpToggleCandidate(id) {
+    if (!CP_PLAN) return;
+    const c = CP_PLAN.candidates.find(x => x.id === id);
+    if (!c || c.exists || c.blocked) return;
+    COMPOSE.overrides.set(id, !c.checked);
+    cpRender();
+  }
+
+  function cpOpen(item) {
+    COMPOSE.sources = [];
+    COMPOSE.activeId = null;
+    COMPOSE.cats = new Set();
+    COMPOSE.role = false;
+    COMPOSE.presetKey = "";
+    COMPOSE.overrides = new Map();
+    COMPOSE.extraInclude = false;
+    COMPOSE.q = ""; COMPOSE.items = []; COMPOSE.cursor = null;
+    COMPOSE.loading = false; COMPOSE.error = ""; COMPOSE.seq++;
+    CP_PLAN = null;
+    openModal("加入素材（增量）", `
+      <p class="meta">只會新增素材，不會移除你已選的標籤。挑幾張歷史圖片，逐次把角色、服裝、姿勢加進目前提示詞。</p>
+      <h3>來源圖片</h3>
+      <div class="cp-sources" id="cpSourceList"></div>
+      <div class="cp-search">
+        <input id="cpSearchInput" type="search" maxlength="${COMPOSE_MAX_QUERY}" placeholder="搜尋其他歷史圖片（檔名或提示詞）" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-soft" id="cpSearchBtn">搜尋</button>
+        <button type="button" class="btn btn-soft" id="cpSearchClear">清除</button>
+      </div>
+      <p class="cp-note" id="cpSearchStatus" role="status" aria-live="polite"></p>
+      <div class="cp-results" id="cpSearchResults"></div>
+      <h3>選擇要加入的素材</h3>
+      <div class="rev-modes" id="cpPresets"></div>
+      <div class="rev-cats" id="cpCats"></div>
+      <p class="cp-note" id="cpSourceNote"></p>
+      <div class="rev-tags" id="cpCandidates"></div>
+      <section class="prompt-diff" aria-label="加入前後對照">
+        <div><h3>目前 Positive</h3><pre id="cpCurrentTags"></pre></div>
+        <div><h3>加入後 Positive</h3><pre id="cpAfterTags"></pre></div>
+      </section>
+      <p class="cp-note" id="cpStats"></p>
+      <label class="cp-extra"><input type="checkbox" id="cpExtra"><span id="cpExtraText">也加入這張圖的補充描述</span></label>
+      <p class="cp-note" id="cpExtraPreview"></p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-soft" id="cpAdd">加入目前提示詞</button>
+        <button type="button" class="btn btn-primary" id="cpDone">完成</button>
+      </div>`);
+    const sb = $("cpSearchBtn");
+    if (sb) sb.onclick = () => { cpSearch($("cpSearchInput") ? $("cpSearchInput").value : ""); };
+    const sc = $("cpSearchClear");
+    if (sc) sc.onclick = () => {
+      const inp = $("cpSearchInput");
+      if (inp) inp.value = "";
+      cpSearch("");
+    };
+    const addBtn = $("cpAdd");
+    if (addBtn) addBtn.onclick = () => { cpSubmit(); };
+    const doneBtn = $("cpDone");
+    if (doneBtn) doneBtn.onclick = () => { closeModal(); closeLightbox(); };
+    if (item) cpAddSource(item, true);
+    cpRender();
+  }
+
+  function cpSubmit() {
+    const src = cpActiveSource();
+    if (!src) { toast("請先選一張來源圖片", "warn", 4000); return; }
+    // 1) 讀當下最新狀態（使用者可能已在預覽期間改過提示詞）
+    const curSel = (window.Tags && window.Tags.snapshot) ? window.Tags.snapshot() : [];
+    const posText = ($("pos") && $("pos").value) || "";
+    // 2) 重算計畫
+    const plan = cpPlan(src, COMPOSE.cats, { sel: curSel, posText: posText },
+      { role: COMPOSE.role, overrides: COMPOSE.overrides, addedTags: cpAddedTags() });
+    const list = cpSubmitList(plan);
+    // 3) 標籤：唯一入口是 addTags（增量），絕不呼叫 restore
+    const added = cpCommitTags(list.add, window.Tags);
+    // 4) 補充描述：使用者明確勾選才合併
+    let addedExtra = 0;
+    if (COMPOSE.extraInclude && cpHasExtra(src.item)) {
+      const m = cpExtraPlan(posText, src.item.extra, true);
+      if (m.added) {
+        $("pos").value = m.text;
+        try { localStorage.setItem("ui.extra", m.text); } catch (e) { /* 無痕模式 */ }
+        addedExtra = m.added;
+        updateWarn();
+      }
+    }
+    // 5) 來源已加入數量只計實際新增
+    if (added > 0) src.added = (src.added || []).concat(list.add.slice(0, added));
+    syncGo();
+    // 6) 回報；modal 保持開啟，方便切下一個來源
+    const total = added + addedExtra;
+    if (total) {
+      toast("已加入目前提示詞：" + total + " 個（標籤 " + added + "、補充描述 " + addedExtra + "）", "ok", 5000);
+    } else {
+      toast("沒有新增內容：選到的素材已經在目前提示詞裡", "warn", 5000);
+    }
+    cpRender();
+  }
+
+  function cpRender() {
+    const src = cpActiveSource();
+    const curSel = (window.Tags && window.Tags.snapshot) ? window.Tags.snapshot() : [];
+    const posText = ($("pos") && $("pos").value) || "";
+    const plan = src ? cpPlan(src, COMPOSE.cats, { sel: curSel, posText: posText },
+      { role: COMPOSE.role, overrides: COMPOSE.overrides, addedTags: cpAddedTags() })
+      : { kind: "unavailable", imageId: "", candidates: [], currentSel: curSel, posText: posText };
+    CP_PLAN = plan;
+    const list = cpSubmitList(plan);
+    const stats = cpStats(plan);
+
+    const srcBox = $("cpSourceList");
+    if (srcBox) {
+      srcBox.innerHTML = COMPOSE.sources.length ? COMPOSE.sources.map((s, i) =>
+        '<div class="cp-source' + (s.image_id === COMPOSE.activeId ? " on" : "") + '">' +
+          '<button type="button" class="cp-source-pick" data-cp="source" data-id="' + esc(s.image_id) + '">' +
+            '<img src="' + esc(s.url) + '" alt="" loading="lazy">' +
+            '<span class="cp-source-meta">' +
+              '<b>來源 ' + esc(cpLabel(i)) + '</b>' +
+              '<span class="cp-source-name">' + esc(s.filename) + '</span>' +
+              '<span class="cp-source-state">已加入 ' + (s.added || []).length + ' 個</span>' +
+            '</span>' +
+          '</button>' +
+          '<button type="button" class="cp-source-x" data-cp="remove" data-id="' + esc(s.image_id) + '" ' +
+            'title="移除這個來源（已加入的標籤仍保留）">移除</button>' +
+        '</div>').join("")
+        : '<p class="meta">還沒有來源圖片。請從燈箱的「加入素材…」進入，或在下方搜尋歷史圖片。</p>';
+    }
+
+    const st = $("cpSearchStatus");
+    if (st) {
+      st.textContent = COMPOSE.loading ? "搜尋中…"
+        : (COMPOSE.error ? "搜尋失敗：" + COMPOSE.error : "");
+      st.classList.toggle("is-error", !!COMPOSE.error);
+    }
+
+    const res = $("cpSearchResults");
+    if (res) {
+      const inQueue = new Set(COMPOSE.sources.map(s => s.image_id));
+      if (COMPOSE.loading) {
+        res.innerHTML = '<p class="meta">搜尋中…</p>';
+      } else if (COMPOSE.items.length) {
+        res.innerHTML = COMPOSE.items.map(it => {
+          const kind = cpSourceKind(it);
+          const dup = inQueue.has(it.image_id);
+          const bad = kind === "unavailable";
+          const off = bad || dup;
+          const why = bad ? "這筆紀錄缺少可用標籤資料，不能作為素材來源"
+            : (dup ? "這張圖已經是來源了" : ("加入來源：" + it.filename));
+          return '<button type="button" class="cp-result' + (off ? " off" : "") + '" ' +
+            'data-cp="addsrc" data-id="' + esc(it.image_id) + '"' + (off ? " disabled" : "") +
+            ' title="' + esc(why) + '">' +
+            '<img src="' + esc(it.url) + '" alt="" loading="lazy">' +
+            '<span>' + esc(it.filename) + '</span></button>';
+        }).join("") + (COMPOSE.cursor
+          ? '<button type="button" class="cp-more" data-cp="more">載入更多</button>' : "");
+      } else {
+        res.innerHTML = COMPOSE.q
+          ? '<p class="meta">找不到符合的歷史圖片。換個關鍵字試試。</p>' : "";
+      }
+    }
+
+    const pre = $("cpPresets");
+    if (pre) {
+      pre.innerHTML = CP_PRESETS.map(p =>
+        '<button type="button" class="btn btn-soft btn-sm rev-mode-btn' +
+        (COMPOSE.presetKey === p[0] ? " on" : "") + '" data-cp="preset" data-preset="' +
+        esc(p[0]) + '">' + esc(p[1]) + "</button>").join("");
+    }
+
+    const catBox = $("cpCats");
+    if (catBox) {
+      catBox.innerHTML = CA_CATS.map(c =>
+        '<button type="button" class="rev-cat' + (COMPOSE.cats.has(c) ? " on" : "") +
+        '" data-cp="cat" data-cat="' + esc(c) + '" aria-pressed="' + COMPOSE.cats.has(c) + '">' +
+        esc(caCatName(c)) + "</button>").join("");
+    }
+
+    const note = $("cpSourceNote");
+    if (note) {
+      if (!src) {
+        note.innerHTML = '<p class="meta">請先選一張來源圖片。</p>';
+      } else if (src.kind === "reconstructed") {
+        note.innerHTML = '<p class="ca-recon-warning" role="alert"><b>推定資料</b>：' +
+          esc(CA_RECON_WARNING) + "</p>";
+      } else {
+        note.innerHTML = '<p class="meta">來源：原始標籤快照（' + esc(src.filename) + "）。</p>";
+      }
+    }
+
+    const cands = $("cpCandidates");
+    if (cands) {
+      if (!src) {
+        cands.innerHTML = '<span class="rev-empty">尚無</span>';
+      } else if (!plan.candidates.length) {
+        cands.innerHTML = '<span class="rev-empty">這張圖在選到的分類沒有標籤，可以改選其他分類。</span>';
+      } else {
+        cands.innerHTML = plan.candidates.map(c => {
+          const adult = (window.Tags && window.Tags.isAdult && window.Tags.isAdult(c.t)) ? " adult" : "";
+          const mark = c.ambiguous ? "⚠ " : "";
+          const title = (c.note || "") + (c.sameCat ? " " + CP_SAME_CAT_NOTE : "");
+          const state = c.exists ? "已存在" : (c.blocked ? "無法加入" : "");
+          return '<button type="button" class="rev-tag' + (c.checked ? " on" : "") + adult +
+            (c.exists || c.blocked ? " dim" : "") + '" data-cp="item" data-id="' + esc(c.id) + '"' +
+            (c.exists || c.blocked ? " disabled" : "") +
+            ' aria-pressed="' + (c.checked ? "true" : "false") + '" title="' + esc(title) + '">' +
+            esc(mark + c.t) + (state ? ' <i>' + esc(state) + "</i>" : "") + "</button>";
+        }).join("");
+      }
+    }
+
+    const cur = $("cpCurrentTags");
+    const after = $("cpAfterTags");
+    const curText = plan.currentSel.map(e => e.t + (Number(e.w) !== 1 ? " (" + Number(e.w).toFixed(1) + ")" : "")).join(", ");
+    const addText = list.add.join(", ");
+    if (cur) cur.textContent = curText || "（空的）";
+    if (after) {
+      after.textContent = (curText ? curText + (addText ? ", " : "") : "") + addText || "（沒有變化）";
+    }
+
+    const statsBox = $("cpStats");
+    if (statsBox) {
+      const perSource = COMPOSE.sources.map((s, i) => cpLabel(i) + " " + (s.added || []).length).join("、");
+      statsBox.textContent = "即將加入 " + stats.add + " · 已存在略過 " + stats.exists +
+        " · 需確認 " + stats.ambiguous + " · 同分類提醒 " + stats.sameCat +
+        (stats.blocked ? " · 無法加入 " + stats.blocked : "") +
+        "　各來源已加入：" + (perSource || "無");
+    }
+
+    const extraBox = $("cpExtra");
+    const extraTextBox = $("cpExtraText");
+    const canExtra = !!(src && cpHasExtra(src.item));
+    if (extraBox) {
+      extraBox.disabled = !canExtra;
+      extraBox.checked = canExtra && !!COMPOSE.extraInclude;
+    }
+    if (extraTextBox) {
+      extraTextBox.textContent = canExtra
+        ? ("也加入這張圖的補充描述：" + String(src.item.extra || "").trim())
+        : "這張圖沒有可用的補充描述";
+    }
+    const extraPrev = $("cpExtraPreview");
+    if (extraPrev) {
+      if (canExtra && COMPOSE.extraInclude) {
+        const m = cpExtraPlan(posText, src.item.extra, true);
+        extraPrev.textContent = "加入後補充描述：" + (m.text || "（空的）");
+      } else {
+        extraPrev.textContent = "目前補充描述：" + (posText || "（空的）") + "（不會變動）";
+      }
+    }
+
+    const addBtn = $("cpAdd");
+    if (addBtn) {
+      addBtn.disabled = !list.add.length;
+      addBtn.textContent = list.add.length
+        ? ("加入目前提示詞（" + list.add.length + "）") : "加入目前提示詞";
+    }
+  }
+
+  function cpOnClick(e) {
+    const b = e.target.closest ? e.target.closest("[data-cp]") : null;
+    if (!b) return;
+    const kind = b.dataset.cp;
+    if (kind === "source") {
+      COMPOSE.activeId = b.dataset.id;
+      COMPOSE.extraInclude = false;
+      cpRender();
+    } else if (kind === "remove") {
+      cpRemoveSource(b.dataset.id);
+    } else if (kind === "addsrc") {
+      cpAddSource(cpFindItem(b.dataset.id));
+      cpRender();
+    } else if (kind === "more") {
+      cpSearchMore();
+    } else if (kind === "cat") {
+      cpToggleCat(b.dataset.cat);
+    } else if (kind === "preset") {
+      cpPreset(b.dataset.preset);
+    } else if (kind === "item") {
+      cpToggleCandidate(b.dataset.id);
+    }
+  }
+
+  function cpOnChange(e) {
+    if (e.target && e.target.id === "cpExtra") {
+      COMPOSE.extraInclude = !!e.target.checked;
+      cpRender();
+    }
+  }
+
+  function cpOnKeydown(e) {
+    if (e.target && e.target.id === "cpSearchInput" && e.key === "Enter") {
+      e.preventDefault();
+      cpSearch(e.target.value);
+    }
+  }
+  /* ==== COMPOSE_UI_END ==== */
 
   /* ── 刪圖 ─────────────────────────────────────────────── */
   function confirmDelete(it) {
@@ -4821,6 +5438,7 @@
     $("lbPrompt").onclick = () => { reuseTextPrompt(S.lbList[S.lbIndex]); closeLightbox(); };
     $("lbRestore").onclick = () => { reusePrompt(S.lbList[S.lbIndex]); closeLightbox(); };
     $("lbApply").onclick = () => caOpen(S.lbList[S.lbIndex]);
+    $("lbCompose").onclick = () => cpOpen(S.lbList[S.lbIndex]);
     $("lbReverse").onclick = reverseLightboxImage;
 
     // 視窗
@@ -4832,6 +5450,10 @@
     $("modalBody").addEventListener("click", caOnClick);
     $("modalBody").addEventListener("change", caOnChange);
     $("modalBody").addEventListener("input", caOnInput);
+    // 素材增量組合：同樣用事件委派，與分類套用共用 modalBody。
+    $("modalBody").addEventListener("click", cpOnClick);
+    $("modalBody").addEventListener("change", cpOnChange);
+    $("modalBody").addEventListener("keydown", cpOnKeydown);
 
     // 進階設定：行內收合，記住展開狀態
     const advBox = $("advBox");
