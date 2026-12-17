@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  check:
+  syntax-and-node-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +22,56 @@ jobs:
           node --check app.js
           node --check tags.js
           node --check dict.js
+          node --check prompt_core.js
+          node --check tag_categories.js
+          node --check tag_semantics.js
+          node --check lora_migration.js
+          node --check smart_swap_core.js
       - name: Python syntax check
         run: |
-          python -m py_compile server.py
-          python -m py_compile ui_panel.pyw
+          python -m py_compile server.py history_db.py comfy_lora_paths.py ui_panel.pyw
+      # 純資料／核心邏輯測試：無瀏覽器、無服務、無 GPU（見 devtools/README.md）
+      - name: Node unit tests
+        run: |
+          node devtools/prompt_core_test.mjs
+          node devtools/wd14_preview_test.mjs
+          node devtools/prompt_integration_contract_test.mjs
+          node devtools/tag_semantics_test.mjs
+          node devtools/smart_swap_core_test.mjs
+          node devtools/smart_swap_ui_test.mjs
+          node devtools/lora_migration_test.mjs
+          node devtools/lora_core_test.mjs
+          node devtools/lora_trigger_words_ui_test.mjs
+          node devtools/lora_personal_key_ui_test.mjs
+          node devtools/lora_explorer_core_test.mjs
+          node devtools/category_apply_test.mjs
+          node devtools/category_apply_ui_test.mjs
+          node devtools/history_reuse_test.mjs
+          node devtools/history_live_refresh_test.mjs
+          node devtools/history_search_ui_test.mjs
+          node devtools/history_pending_ui_test.mjs
+          node devtools/tags_selection_api_test.mjs
+
+  windows-python-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      # Windows 是產品的目標平台；DPAPI、junction、tkinter 等測試只能在這裡跑。
+      - name: Python unit tests
+        run: |
+          python devtools/history_db_test.py
+          python devtools/history_created_at_test.py
+          python devtools/history_prompt_sel_compat_test.py
+          python devtools/history_dimensions_test.py
+          python devtools/history_search_test.py
+          python devtools/test_output_dir_config.py
+          python devtools/test_ui_panel_reporting.py
+          python devtools/comfy_lora_paths_test.py
+          python devtools/lora_api_test.py
+          python devtools/lora_explorer_api_test.py
+          python devtools/lora_personal_key_test.py
+          python devtools/lora_download_test.py
+          python devtools/static_serving_test.py

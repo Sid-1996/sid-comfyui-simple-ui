@@ -22,6 +22,8 @@ tags.js             標籤庫、選取/組裝/統計、標籤正規化；暴露 
 dict.js             中文 → Danbooru 英文對照與轉義；暴露 window.Dict（IIFE）
 prompt_core.js      PromptModel v2 + PromptComposer：純資料層，提示詞正規化與組裝（IIFE）
 tag_categories.js   標籤分類表；暴露 window.TagCategories（IIFE）
+tag_semantics.js    標籤語意基礎：canonical／alias／slot／互斥／來源權限；暴露 window.TagSemantics（IIFE）
+smart_swap_core.js  Smart Character Swap 的純規則 planner／逐項選擇／fingerprint；暴露 window.SmartSwapCore（IIFE）
 lora_migration.js   ui.loras v1→v2 的交易式遷移與安全備份；暴露 window.LoraMigration（IIFE）
 comfy_lora_paths.py Windows 唯讀重建 ComfyUI LoRA 搜尋路徑（Phase B1；不下載、不碰 GPU）
 r18.json            成人標籤資料
@@ -39,10 +41,10 @@ LICENSE             Fair AI Public License 1.0-SD
 `index.html` 的實際 `<script>` 順序（修改前先確認模組相依）：
 
 ```
-dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → app.js
+dict.js → prompt_core.js → tags.js → tag_categories.js → tag_semantics.js → lora_migration.js → smart_swap_core.js → app.js
 ```
 
-相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`app.js` 消費以上全部全域，必須最後載入。
+相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`smart_swap_core.js` 依賴 `window.TagSemantics` 與 `window.TagCategories`，因此 **tag_semantics.js 與 tag_categories.js 都必須早於 smart_swap_core.js**；語意模組缺席時 planner 一律保守保留，不做猜測。`app.js` 消費以上全部全域，必須最後載入。
 
 ## 3. 技術架構
 
@@ -59,8 +61,10 @@ dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.
 | 2 | `prompt_core.js` | PromptEntry 正規化、PromptModel v2、單一組裝入口 `compose()`、品質詞白名單 | `window.PromptModel`、`window.PromptComposer` | 無（`Dict` 由呼叫端注入） |
 | 3 | `tags.js` | 標籤渲染、選取、snapshot/restore、學習、個人統計與收藏、跨分頁同步 | `window.Tags` | `Dict`、`PromptComposer`（必要）；`TagCategories`（選用，有防衛檢查） |
 | 4 | `tag_categories.js` | 分類表（`of()`、`list()` 等） | `window.TagCategories`（`Object.freeze`） | 無 |
-| 5 | `lora_migration.js` | 交易式讀寫、備份寫入、quarantine、確認還原；寫入後讀回驗證 | `window.LoraMigration`（含 `keys`） | 無（storage 由呼叫端注入） |
-| 6 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
+| 5 | `tag_semantics.js` | 語意基礎：`normalize()`／`canonical()`／`aliasesOf()`／`slotOf()`／`isExclusive()`／`conflict()`／`canResolveConflict()`／`sourcePolicy()`／`version()` | `window.TagSemantics`（`Object.freeze`） | 無（純資料層） |
+| 6 | `lora_migration.js` | 交易式讀寫、備份寫入、quarantine、確認還原；寫入後讀回驗證 | `window.LoraMigration`（含 `keys`） | 無（storage 由呼叫端注入） |
+| 7 | `smart_swap_core.js` | 換角 planner：替換／新增／保留／待確認分類、角色數量與身分錨點閘門、逐項選擇、fingerprint | `window.SmartSwapCore`（`version`／`norm`／`planCharacterSwap`／`buildApplyView`／`fingerprint`） | `TagCategories`、`TagSemantics`（皆為選用，缺席時保守） |
+| 8 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
 
 API 摘要（修改時沿用既有簽章）：
 
@@ -69,6 +73,7 @@ API 摘要（修改時沿用既有簽章）：
 - `window.PromptComposer`：`derivePromptModel()`、`compose()`、`isQualityWord()`、`qualityWords()` 等；**Prompt 組裝只走這個入口**，不要在 app.js 另寫一套。
 - `window.Tags`：標籤操作與統計，例如 `init()`、`buildPrompt()`、`applyRandomCombo()`、`snapshot()`、`selected()`、`restore()`、`addTags()`（**增量，不覆蓋**）、`matchTag()`、`tagZh()`、`isAdult()`、`learn()`、`recordGeneration()`、`syncFromStorage()`、`syncStatsFromStorage()`、`toggleFavorite()`、`isFavorite()`、`statsSnapshot()`、`statsKeys()`、`canonicalTag()`、`hasContent()`。
 - `window.TagCategories`：分類查詢（例如 `of()`）。
+- `window.TagSemantics`：語意查詢（`normalize()`、`canonical()`、`aliasesOf()`、`slotOf()`、`isExclusive()`、`conflict()`、`canResolveConflict()`、`sourcePolicy()`、`version()`）。**「同分類」不等於「互斥」**：互斥只由 slot 決定。目前只支援 `eye_color` 與 `hair_color`；`hair_length` 等不建立互斥規則。語意版本會算進 Smart Swap 的 fingerprint，版本一改舊預覽即失效。
 - `window.LoraMigration`：`safeSetJSON()`、`replaceJSON()`、`parseBackup()`、`writeRequests()`、`readAndMigrate()`、`saveState()`、`confirmBackup()`、`validateRecord()`、`keys`（`lora` / `backup` / `corrupt`）。
 
 相容性注意：
@@ -76,6 +81,8 @@ API 摘要（修改時沿用既有簽章）：
 - 調整載入順序前，先確認上述依賴；`dict.js` 與 `prompt_core.js` **不能**排在 `tags.js` 之後。
 - `Tags.restore()` 會切到手動排序以保留快照順序；`Tags.addTags()` 才是增量加入。兩者用途不同，不可互換。
 - 舊快照可能缺少 `autoTrigger`、`personalTriggers` 等欄位；讀取時須保留預設值（缺 `autoTrigger` 視為啟用）。
+- **Smart Swap 的個人 LoRA 觸發詞只做互斥替換**：觸發詞（`anchor.triggerTraits`）只用來找「同 slot 且明確互斥」的替換候選；**沒有互斥衝突時一律不得自動新增**，替換候選也預設不勾選，使用者勾選才生效。觸發詞本來就由 LoRA 機制單獨注入提示詞，planner 再加一次會重複並污染標籤清單。只有使用者親手輸入並確認的 `anchor.traits` 才有「預設套用」的待遇；作者詞維持 review／add 規則不變。
+- `TagSemantics.sourcePolicy()` 回傳的是凍結物件（`Object.freeze`）：外部不得修改來源權限，`canResolveConflict()` 的判斷只讀內部表。
 - 保持既有快捷鍵與互動：`Ctrl/Cmd+Enter` 生成、`Esc` 關閉最上層視窗（生成中連按兩次才取消）、`/` 聚焦搜尋、`?` 顯示說明、燈箱 `←`/`→` 切圖。
 - 保持「一屏不捲動」與 hover 不改變元素尺寸（英文標籤展開曾造成閃爍）。
 - 只用系統字（微軟正黑體），CSS 優先沿用 `app.css` 開頭的設計變數。

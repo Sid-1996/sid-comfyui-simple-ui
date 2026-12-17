@@ -1036,6 +1036,59 @@
       sortFeedback("已還原原本順序");
     },
 
+    /**
+     * 目前 sel 的原始字串。
+     * 回傳 { ok, value }：ok=false 代表讀取失敗（呼叫端必須能分辨「讀不到」與「不存在」）；
+     * ok=true 且 value=null 才代表這個 key 還沒建立。
+     */
+    selectionRaw() {
+      try {
+        const v = localStorage.getItem("sel");
+        return { ok: true, value: (v === undefined) ? null : v };
+      } catch (e) {
+        return { ok: false, value: null, error: String((e && e.message) || e) };
+      }
+    },
+
+    /**
+     * 最小範圍取代選取：只寫 sel 這個 key。
+     * 不動排序模式、combos／adult／showEn／ui.moreCats／ui.selSortMode／ui.learnedTags，
+     * 也不會把排序模式切成手動。回傳 { ok, raw }，失敗時 ok=false 且不動記憶體。
+     */
+    replaceSelection(sel) {
+      const list = Array.isArray(sel) ? sel : [];
+      let raw;
+      try { raw = JSON.stringify(list); }
+      catch (e) { return { ok: false, raw: null, error: "無法整理標籤內容" }; }
+      try { localStorage.setItem("sel", raw); }
+      catch (e) { return { ok: false, raw: raw, error: "瀏覽器儲存無法寫入" }; }
+      state.sel = JSON.parse(JSON.stringify(list));
+      renderAll(true);
+      return { ok: true, raw: raw };
+    },
+
+    /**
+     * 回復 sel 的原始字串。raw 為 null 代表原本沒有這個 key，會把它移除。
+     * memSel 是套用前的記憶體選取；沒給就用 raw 解析出來的內容。
+     */
+    restoreSelectionRaw(raw, memSel) {
+      const text = (raw === null || raw === undefined) ? null : String(raw);
+      try {
+        if (text === null) localStorage.removeItem("sel");
+        else localStorage.setItem("sel", text);
+      }
+      catch (e) { return { ok: false, raw: text, error: "瀏覽器儲存無法回復" }; }
+      let list = [];
+      if (Array.isArray(memSel)) list = JSON.parse(JSON.stringify(memSel));
+      else {
+        try { const v = JSON.parse(text || "[]"); if (Array.isArray(v)) list = v; }
+        catch (e) { list = []; }
+      }
+      state.sel = list;
+      renderAll(true);
+      return { ok: true, raw: text };
+    },
+
     /** 增量加入標籤：不清空、不替換既有選取。回傳實際加入的數量。 */
     addTags(tags) {
       const list = Array.isArray(tags) ? tags : (tags ? [tags] : []);

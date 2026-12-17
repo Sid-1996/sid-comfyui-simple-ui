@@ -281,6 +281,7 @@
       <button id="lbPrompt" class="btn btn-ghost btn-sm" type="button">套用正向提示詞</button>
       <button id="lbRestore" class="btn btn-ghost btn-sm" type="button">還原已保存的提示詞狀態</button>
       <button id="lbApply" class="btn btn-ghost btn-sm" type="button">分類替換</button>
+      <button id="lbSwap" class="btn btn-ghost btn-sm" type="button">智慧換角</button>
       <button id="lbCompose" class="btn btn-ghost btn-sm" type="button" title="從這張歷史圖片挑素材，逐次加入目前提示詞。只會新增，不會移除你已選的標籤。">加入素材…</button>
       <button id="lbRemove" class="btn btn-ghost btn-sm" type="button" title="只從歷史隐藏，不刪圖片，也不動收藏與標記">移出歷史</button>
       <button id="lbDel" class="btn btn-ghost btn-sm danger" type="button">刪除</button>
@@ -414,6 +415,11 @@
         <button id="cvGo" class="btn btn-soft btn-sm" type="button">搜尋</button>
       </div>
       <label class="cv-nsfw"><input id="cvNsfw" type="checkbox"> 顯示成熟內容<span class="meta">（只影響 Civitai 搜尋，不改變既有成人標籤設定）</span></label>
+      <label class="cv-nsfw"><input id="cvHideBad" type="checkbox"> 隱藏「不建議」<span class="meta">（與目前 Checkpoint 不同基底系列的模型）</span></label>
+      <div class="cv-dl-bar">
+        <p id="cvDlStatus" class="cv-dl-status" aria-live="polite" hidden></p>
+        <button id="cvDlCancel" class="btn btn-ghost btn-sm" type="button" hidden>取消下載</button>
+      </div>
       <div id="cvResults" class="cv-results"></div>
       <div class="modal-foot">
         <button id="cvMore" type="button" class="btn btn-ghost btn-sm" hidden>載入更多</button>
@@ -463,6 +469,8 @@
 <script src="/tags.js"></script>
 <script src="/tag_categories.js"></script>
 <script src="/lora_migration.js"></script>
+<script src="/tag_semantics.js"></script>
+<script src="/smart_swap_core.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

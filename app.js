@@ -35,6 +35,12 @@
     gallery: loadJSON("ui.gallery", []),
     // 完整歷史：SQLite 是唯一真相；ui.gallery 只作為一次性遷移來源保留，不再當歷史顯示來源
     hist: [], histCursor: null, histLoading: false, histError: "", histStatus: null,
+    // 生成完成後的即時刷新：刷新進行中與「需要再刷一次」的旗標
+    histRefreshing: false, histNeedReload: false, histModalOpen: false,
+    // 歷史庫視窗的獨立狀態：搜尋結果與 S.hist 完全隔離，
+    // 不會影響主畫面的「最近」圖片列、一般歷史列表與既有分頁 cursor。
+    histModalItems: [], histModalCursor: null, histModalQuery: "",
+    histModalLoading: false, histModalError: "", histModalSeq: 0,
     histPending: loadJSON("ui.historyPending", []), histMigrateDone: false,
     histRoots: [], histRootError: "",
     results: [], lbList: [], lbIndex: 0, queue: 0,
@@ -46,8 +52,11 @@
     civitai: {
       ckptName: "", ckpt: null, ckptState: "idle", ckptError: "",
       query: "", sort: "Highest Rated", period: "AllTime", nsfw: false,
+      hideBad: !!loadJSON("ui.cvHideBad", false),
       items: [], nextCursor: null, state: "idle", error: "",
       statusSeq: 0, searchSeq: 0, statusReq: null, searchReq: null, debounce: null,
+      // 一鍵下載：單一任務、只存暫時狀態，不進 localStorage、不做下載歷史
+      download: { vid: null, state: "idle", message: "" },
       // API Key 狀態只在記憶體；Key 本身永不進 localStorage／DOM 持久狀態
       key: { configured: false, username: "", tier: "", error: "", state: "idle",
              formOpen: false, busy: false, result: "", resultKind: "" }
@@ -1001,6 +1010,16 @@
       .map(x => x.item);
   }
 
+  // 篩選：hideBad 時只隱藏「最佳版本仍為不建議」的模型；未知基底保守保留。
+  function cvFilterItems(items, hideBad, ckptBase) {
+    const list = Array.isArray(items) ? items : [];
+    if (!hideBad) return list;
+    return list.filter(it => {
+      const b = cvBestVersion(it && it.versions, ckptBase);
+      return !b || b.level < 3;
+    });
+  }
+
   function cvStatusKey(name) { return cvText(name).toLowerCase(); }
 
   function cvVersionUrl(modelId, versionId) {
@@ -1384,6 +1403,214 @@
     }
   }
 
+  /* ==== HISTORY_LIVE_REFRESH_START ====
+     生成完成、ingest 成功後，讓「最近」條與歷史庫立刻出現新圖，不必重新整理頁面。
+     做法：取回最新一頁（後端以 created_at DESC 排序），把尚未出現的項目補到最前面。
+     - 不重置 S.hist、不動分頁 cursor：使用者已載入的舊頁不會被清掉；
+     - 以 image_id 去重：重複呼叫或與背景載入撞期都不會產生重複項目；
+     - 補進來的項目來自後端 API，帶完整 sel／loras，燈箱的還原與分類替換照常可用。 */
+  function mergeHistoryItems(current, incoming) {
+    const base = Array.isArray(current) ? current : [];
+    const seen = new Set(base.map(x => x && x.image_id));
+    const fresh = [];
+    (Array.isArray(incoming) ? incoming : []).forEach(it => {
+      if (!it || !it.image_id || seen.has(it.image_id)) return;
+      seen.add(it.image_id);
+      fresh.push(it);
+    });
+    return fresh.concat(base);
+  }
+
+  function renderHistoryModalCards() {
+    // 歷史庫視窗正好開著時，生成完成也要立刻看到新圖。
+    // 視窗沒開（或其他視窗）時什麼都不做。
+    if (!S.histModalOpen) return;
+    const body = $("modalBody");
+    const box = body && body.querySelector(".hist-cards");
+    // 搜尋模式只顯示搜尋結果；一般模式顯示既有歷史列表。兩者互不干擾。
+    const searching = !!S.histModalQuery;
+    const list = searching ? (S.histModalItems || []) : S.hist;
+    const more = $("histModalMore");
+    if (more) {
+      const cursor = searching ? S.histModalCursor : S.histCursor;
+      more.hidden = !cursor;
+    }
+    const status = body && body.querySelector(".hist-search-status");
+    if (status) {
+      if (S.histModalLoading) {
+        status.textContent = searching ? "搜尋中…" : "讀取中…";
+        status.classList.remove("is-error");
+      } else if (searching && S.histModalError) {
+        status.textContent = "搜尋失敗：" + S.histModalError;
+        status.classList.add("is-error");
+      } else if (searching) {
+        status.textContent = `關鍵字「${S.histModalQuery}」找到 ${list.length} 筆`;
+        status.classList.remove("is-error");
+      } else {
+        status.textContent = "";
+        status.classList.remove("is-error");
+      }
+    }
+    if (!box) return;
+    if (S.histModalLoading) {
+      box.innerHTML = `<p class="meta">${searching ? "搜尋中…" : "讀取中…"}</p>`;
+      return;
+    }
+    if (searching && S.histModalError) {
+      box.innerHTML = `<p class="hist-note">搜尋失敗：${esc(S.histModalError)}。請稍後再試，或按「清除」回到全部紀錄。</p>`;
+      return;
+    }
+    if (!list.length) {
+      box.innerHTML = searching
+        ? `<p class="meta">找不到符合「${esc(S.histModalQuery)}」的圖片。換個關鍵字，或按「清除」回到全部紀錄。</p>`
+        : `<p class="meta">還沒有歷史圖片。</p>`;
+      return;
+    }
+    const cards = list.map((it, i) =>
+      `<div class="hist-card" data-i="${i}">
+        <img src="${esc(it.url)}" alt="" loading="lazy">
+        <span class="hist-card-meta">${esc(it.filename)} · ${it.w || "?"}×${it.h || "?"}</span>
+      </div>`).join("");
+    box.innerHTML = cards;
+    box.querySelectorAll(".hist-card").forEach(card => {
+      card.onclick = () => {
+        const idx = +card.dataset.i;
+        // 燈箱必須開啟「這一張」：搜尋結果用搜尋清單，一般列表用一般歷史。
+        const target = searching ? (S.histModalItems || []) : S.hist;
+        if (!target[idx]) return;
+        closeModal();
+        openLightbox(target, idx);
+      };
+    });
+  }
+
+  async function refreshHistoryTop() {
+    // 已有一次刷新在進行時先記住要求，等前一次結束後補跑，不丟失這張新圖。
+    if (S.histRefreshing) { S.histNeedReload = true; return; }
+    S.histRefreshing = true;
+    try {
+      const j = await historyApi("/api/history?limit=30");
+      const items = (j.history && j.history.items) || [];
+      S.hist = mergeHistoryItems(S.hist, items);
+      S.histError = "";
+    } catch (e) {
+      // 取不到新清單時保留原本看得到的歷史，不可因為重新整理失敗而清空。
+      S.histError = S.histError || (e.message || String(e));
+    } finally {
+      S.histRefreshing = false;
+      renderHistory();
+      renderHistoryModalCards();
+      if (S.histNeedReload) { S.histNeedReload = false; refreshHistoryTop(); }
+    }
+  }
+  /* ==== HISTORY_LIVE_REFRESH_END ==== */
+
+  /* ==== HISTORY_SEARCH_START ====
+     完整歷史庫的關鍵字搜尋。
+     - 查詢送到後端 /api/history?q=，直接查完整 SQLite，不是過濾前端已載入的 30 筆；
+     - 搜尋結果放在獨立狀態（S.histModal*），完全不碰 S.hist，
+       因此不會影響主畫面的「最近」圖片列、一般歷史列表與既有分頁 cursor；
+     - 一般歷史模式沿用既有的 S.hist／S.histCursor 與分頁流程；
+     - 查詢改變時 cursor 一律重設，載入更多沿用目前關鍵字與 cursor。 */
+  const HISTORY_SEARCH_MAX = 200;   // 與後端既有契約一致
+
+  function histSearchQuery(raw) {
+    return String(raw == null ? "" : raw).trim().slice(0, HISTORY_SEARCH_MAX);
+  }
+
+  // 歷史庫視窗目前要顯示的清單與下一頁 cursor：搜尋中用搜尋狀態，否則用一般歷史。
+  function histModalList() {
+    return S.histModalQuery ? (S.histModalItems || []) : S.hist;
+  }
+  function histModalNextCursor() {
+    return S.histModalQuery ? S.histModalCursor : S.histCursor;
+  }
+
+  async function runHistorySearch(raw) {
+    const q = histSearchQuery(raw);
+    const seq = (S.histModalSeq || 0) + 1;
+    S.histModalSeq = seq;
+    S.histModalError = "";
+    // 空白關鍵字＝一般歷史列表，不送出查詢。
+    if (!q) {
+      S.histModalQuery = "";
+      S.histModalItems = [];
+      S.histModalCursor = null;
+      S.histModalLoading = false;
+      renderHistoryModalCards();
+      return;
+    }
+    S.histModalQuery = q;
+    S.histModalLoading = true;
+    renderHistoryModalCards();
+    try {
+      const qs = new URLSearchParams({ limit: "30", q: q });
+      const j = await historyApi("/api/history?" + qs.toString());
+      if (S.histModalSeq !== seq) return;   // 已有更新的查詢，丟棄這次結果
+      const h = j.history || {};
+      S.histModalItems = h.items || [];
+      S.histModalCursor = h.nextCursor || null;
+    } catch (e) {
+      if (S.histModalSeq !== seq) return;
+      S.histModalError = e.message || String(e);
+      S.histModalItems = [];
+      S.histModalCursor = null;
+    } finally {
+      if (S.histModalSeq === seq) {
+        S.histModalLoading = false;
+        renderHistoryModalCards();
+      }
+    }
+  }
+
+  function clearHistorySearch() {
+    // 取消進行中的查詢，避免舊結果晚到又把搜尋結果灌回來。
+    S.histModalSeq = (S.histModalSeq || 0) + 1;
+    S.histModalQuery = "";
+    S.histModalItems = [];
+    S.histModalCursor = null;
+    S.histModalError = "";
+    S.histModalLoading = false;
+    const input = $("histSearchInput");
+    if (input) input.value = "";
+    renderHistoryModalCards();
+  }
+
+  async function loadHistoryModalMore() {
+    if (S.histModalLoading) return;
+    // 一般歷史模式：沿用既有的分頁流程。
+    if (!S.histModalQuery) {
+      await loadHistory(false);
+      renderHistoryModalCards();
+      return;
+    }
+    // 搜尋模式：沿用目前關鍵字與 cursor 取下一頁，結果只進搜尋清單。
+    const q = S.histModalQuery;
+    const seq = (S.histModalSeq || 0) + 1;
+    S.histModalSeq = seq;
+    S.histModalLoading = true;
+    renderHistoryModalCards();
+    try {
+      const qs = new URLSearchParams({ limit: "30", q: q });
+      if (S.histModalCursor) qs.set("cursor", S.histModalCursor);
+      const j = await historyApi("/api/history?" + qs.toString());
+      if (S.histModalSeq !== seq) return;
+      const h = j.history || {};
+      const seen = new Set((S.histModalItems || []).map(x => x.image_id));
+      (h.items || []).forEach(it => { if (!seen.has(it.image_id)) S.histModalItems.push(it); });
+      S.histModalCursor = h.nextCursor || null;
+    } catch (e) {
+      if (S.histModalSeq !== seq) return;
+      S.histModalError = e.message || String(e);
+    } finally {
+      if (S.histModalSeq === seq) {
+        S.histModalLoading = false;
+        renderHistoryModalCards();
+      }
+    }
+  }
+  /* ==== HISTORY_SEARCH_END ==== */
+
   async function refreshHistoryStatus() {
     try { S.histStatus = await historyApi("/api/history/status"); }
     catch (e) { S.histStatus = { error: e.message || String(e) }; }
@@ -1440,7 +1667,8 @@
       prompt: o.pos, neg: o.neg, extra: snap.extraRaw, sel: snap.sel,
       prompt_model: snap.promptModel,
       seed: o.seed, steps: o.steps, cfg: o.cfg, ckpt: o.ckpt,
-      w: o.w, h: o.h, batch_size: o.n,
+      // 尺寸欄位名與 SQLite 的 generation.width/height 一致（舊 payload 的 w/h 由後端相容）
+      width: o.w, height: o.h, batch_size: o.n,
       sampler: "dpmpp_2m", scheduler: "karras"
     };
     // loras_present：缺欄位 0；[] 是明確清空（1 且空陣列），兩者不可混為一談
@@ -1454,8 +1682,9 @@
           if (items[i]) { items[i].image_id = id; items[i].url = "/api/history/image/" + id; }
         });
         renderResults(items);
-        renderHistory();
         await refreshHistoryStatus();
+        // 新圖立刻進「最近」條與歷史庫，不必重新整理頁面
+        await refreshHistoryTop();
       } else if (j.status === "pending_root") {
         pendingPush(payload, "尚未確認輸出資料夾");
       } else {
@@ -1567,11 +1796,7 @@
     const st = S.histStatus || {};
     const roots = S.histRoots.length ? S.histRoots : (st.roots || []);
     const pend = st.pending || {};
-    const cards = S.hist.map((it, i) =>
-      `<div class="hist-card" data-i="${i}">
-        <img src="${esc(it.url)}" alt="" loading="lazy">
-        <span class="hist-card-meta">${esc(it.filename)} · ${it.w || "?"}×${it.h || "?"}</span>
-      </div>`).join("");
+    // 卡片交給 renderHistoryModalCards() 產生：生成完成後視窗開著也能立刻看到新圖
     const rootRows = roots.length ? roots.map(r =>
       `<div class="hist-root">
         <span class="hist-root-path">${esc(r.path)}</span>
@@ -1580,6 +1805,7 @@
           : "候選（尚未確認）"}</span>
         ${r.authorized && r.confirmed_at ? "" : `<button type="button" class="btn btn-soft" data-root="${esc(r.root_id)}">確認為來源</button>`}
       </div>`).join("") : `<p class="meta">尚無來源資料夾候選。請在右欄設定輸出資料夾，或於下方新增。</p>`;
+    S.histModalOpen = true;
     openModal("完整歷史庫", `
       <p class="meta">目前 ${st.counts ? st.counts.images || 0 : 0} 筆索引；尚未正式保存 ${pend.pending || 0} 筆，失敗 ${pend.failed || 0} 筆。</p>
       <div class="hist-tools">
@@ -1596,8 +1822,14 @@
         <button type="button" class="btn btn-soft" id="histAddRoot">加入候選</button>
       </div>
       <h3>全部紀錄</h3>
-      <div class="hist-cards">${cards || `<p class="meta">還沒有歷史圖片。</p>`}</div>
-      ${S.histCursor ? `<button type="button" class="btn btn-soft" id="histModalMore">載入更多</button>` : ""}
+      <div class="hist-search">
+        <input id="histSearchInput" type="search" maxlength="${HISTORY_SEARCH_MAX}" placeholder="搜尋檔名或提示詞（含補充描述）" value="${esc(S.histModalQuery || "")}" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-soft" id="histSearchBtn">搜尋</button>
+        <button type="button" class="btn btn-soft" id="histSearchClear">清除</button>
+      </div>
+      <p class="hist-search-status" id="histSearchStatus" role="status" aria-live="polite"></p>
+      <div class="hist-cards"></div>
+      <button type="button" class="btn btn-soft" id="histModalMore" hidden>載入更多</button>
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" data-close>關閉</button>
       </div>`);
@@ -1620,14 +1852,29 @@
       b.onclick = () => { closeModal(); confirmHistoryRoot(b.dataset.root); };
     });
     const more = $("histModalMore");
-    if (more) more.onclick = async () => { await loadHistory(false); openHistoryModal(); };
-    $("modalBody").querySelectorAll(".hist-card").forEach(card => {
-      card.onclick = () => {
-        const it = S.hist[+card.dataset.i];
-        closeModal();
-        openLightbox(S.hist, +card.dataset.i);
-      };
-    });
+    if (more) more.onclick = () => { loadHistoryModalMore(); };
+    // 搜尋：Enter 或按鈕都送出；空白關鍵字等同一般列表；清除按鈕回到全部紀錄。
+    const sInput = $("histSearchInput");
+    if (sInput) {
+      sInput.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); runHistorySearch(sInput.value); }
+      });
+      sInput.addEventListener("input", () => {
+        if (sInput.value.length > HISTORY_SEARCH_MAX) {
+          sInput.value = sInput.value.slice(0, HISTORY_SEARCH_MAX);
+        }
+      });
+    }
+    const sBtn = $("histSearchBtn");
+    if (sBtn) sBtn.onclick = () => { runHistorySearch(sInput ? sInput.value : ""); };
+    const sClear = $("histSearchClear");
+    if (sClear) sClear.onclick = () => { clearHistorySearch(); };
+    renderHistoryModalCards();
+    // 開啟時取最新資料：一般模式重載第一頁，搜尋模式重查目前關鍵字，
+    // 不沿用上一次殘留的畫面狀態。
+    if (S.histModalQuery) await runHistorySearch(S.histModalQuery);
+    else await loadHistory(true);
+    renderHistoryModalCards();
   }
 
   function itemByIndex(i) { return S.hist[i]; }
@@ -1668,6 +1915,17 @@
       : caData.source === "original"
         ? "基底：歷史圖片；替換來源：目前提示詞；寫入目標：目前提示詞。已選分類替換，未選分類保留歷史內容。"
         : "這筆舊紀錄缺少標籤資料，無法安全分類替換。";
+    const swKind = cpSourceKind(it);
+    const swBtn = $("lbSwap");
+    if (swBtn) {
+      swBtn.disabled = swKind === "unavailable";
+      swBtn.textContent = swKind === "reconstructed" ? "智慧換角（推定）" : "智慧換角";
+      swBtn.title = swKind === "unavailable"
+        ? "這筆紀錄缺少可用標籤資料，不能智慧換角。"
+        : swKind === "reconstructed"
+          ? "標籤是從圖片重新推測的，不是原始 Prompt；只提供預覽，需你逐項確認。"
+          : "只換角色特徵；服裝、動作、背景與補充描述預設保留，確認後才寫入。";
+    }
   }
 
   function lbStep(d) {
@@ -2393,6 +2651,8 @@
     toast("已寫回目前提示詞：分類替換（移除 " + plan.stats.removeCount + "、加入 " + plan.stats.addCount + "）" + note, "ok");
   }
 
+
+
   /* ==== COMPOSE_PLANNER_START ====
      跨圖片素材增量組合：從多張歷史圖片挑標籤，逐次「增量加入」目前提示詞。
      與 Model B（分類替換）完全獨立：Model B 以歷史圖片為基底、目前提示詞是替換來源；
@@ -3005,7 +3265,760 @@
   }
   /* ==== COMPOSE_UI_END ==== */
 
+
+
   /* ── 刪圖 ─────────────────────────────────────────────── */
+
+    /* ==== SMART_SWAP_UI_START ====
+     Smart Character Swap：燈箱入口、暫存選擇、純函式 plan、白話預覽與安全套用。
+     預覽／取消／切換／勾選都不寫入 Tags、S.loras、localStorage、歷史或 Negative。
+     套用採「準備 → 寫入 → 讀回驗證 → 失敗則回復」的補償式流程；不是原子交易。
+     UI 只講白話：不出現 identity anchor／trainedWords／character_count 等內部術語。 */
+  const SW = {
+    active: false, it: null, sourceType: "unavailable", sourceSel: [],
+    targetName: "",
+    anchor: { name: "", nameOverride: "", traits: [], triggerTraits: [], traitsText: "", confirmed: false },
+    countConfirmed: false, countDenied: false, advancedOpen: false,
+    posSource: "current", overrides: new Map(),
+    plan: null, input: null, fingerprint: "", stale: false, applying: false
+  };
+  function swSourceInfo(it) {
+    const o = it && typeof it === "object" ? it : {};
+    return {
+      kind: cpSourceKind(o),
+      sel: cpSourceSel(o),
+      extra: (Number(o.extra_present) === 1 && typeof o.extra === "string") ? o.extra : "",
+      extraAvailable: cpHasExtra(o),
+      neg: (Number(o.neg_present) === 1 && typeof o.neg === "string") ? o.neg : ""
+    };
+  }
+  function swTargetItem(name) {
+    return ((Array.isArray(S.loras) ? S.loras : []).find(x => x && x.name === name)) || null;
+  }
+  function swTargetDisplay(name) {
+    const entry = (Array.isArray(S.loraList) ? S.loraList : []).find(x => x && x.name === name);
+    const it = swTargetItem(name);
+    return (entry && entry.display) || (it && it.display) || loraDisplay(name);
+  }
+  function swAuthorGroups(item) {
+    const a = loraParseAuthor(item && item.authorSuggestions);
+    const out = [];
+    a.local.groups.forEach(g => out.push({ source: "local", group: g.slice() }));
+    a.civitai.groups.forEach(g => out.push({ source: "civitai-trainedWords", group: g.slice() }));
+    return out;
+  }
+  // 目前 #pos 的實際文字（live，不快取）：預覽與套用以它為準。
+  function swCurrentPosText() {
+    const el = $("pos");
+    return String((el && el.value) || "");
+  }
+  // 角色名稱自動帶入：LoRA 的個人觸發詞優先（模型真正吃的提示詞）；沒有觸發詞就留空。
+  function swAutoAnchorName() {
+    const item = swTargetItem(SW.targetName);
+    if (!item) return "";
+    const trig = Array.isArray(item.triggers) ? item.triggers : [];
+    for (const t of trig) {
+      const s = String(t == null ? "" : t).trim();
+      if (s) return s;
+    }
+    return "";
+  }
+  // 從觸發詞推導外觀特徵：只留標籤庫認得、且屬於角色特徵分類的詞。
+  function swAutoTraits() {
+    const item = swTargetItem(SW.targetName);
+    if (!item) return [];
+    const trig = Array.isArray(item.triggers) ? item.triggers : [];
+    const name = swAutoAnchorName().toLowerCase();
+    const tc = window.TagCategories;
+    const out = [];
+    trig.forEach(t => {
+      const s = String(t == null ? "" : t).trim();
+      if (!s) return;
+      if (s.toLowerCase() === name) return;
+      if (!tc || typeof tc.has !== "function" || !tc.has(s)) return;
+      const cat = typeof tc.of === "function" ? (tc.of(s) || "other") : "other";
+      if (cat !== "character") return;
+      if (window.PromptComposer && window.PromptComposer.isQualityWord && window.PromptComposer.isQualityWord(s)) return;
+      if (out.indexOf(s) < 0) out.push(s);
+    });
+    return out;
+  }
+  // 使用者自己改的名字優先；沒有就用 LoRA 自動帶入的名字。
+  function swEffectiveAnchorName() {
+    const o = String(SW.anchor.nameOverride || "").trim();
+    return o || swAutoAnchorName();
+  }
+  function swReadForm() {
+    const body = $("modalBody");
+    if (!body) return;
+    const q = s => body.querySelector(s);
+    const sel = q('[data-sw="target"]');
+    if (sel) SW.targetName = sel.value || "";
+    const conf = q('[data-sw="anchorConfirm"]');
+    if (conf) SW.anchor.confirmed = !!conf.checked;
+    const nameOverride = q('[data-sw="anchorName"]');
+    if (nameOverride) SW.anchor.nameOverride = String(nameOverride.value || "");
+    let yes = false, no = false;
+    body.querySelectorAll('[data-sw="countAnswer"]').forEach(r => {
+      if (!r.checked) return;
+      if (r.value === "yes") yes = true;
+      else if (r.value === "no") no = true;
+    });
+    SW.countConfirmed = yes;
+    SW.countDenied = no;
+    const radios = body.querySelectorAll('[data-sw="posSource"]');
+    for (const r of radios) { if (r.checked) { SW.posSource = r.value; break; } }
+    // 作者詞一律不會被提升成身份特徵：它們只會在同 slot 互斥時提出「替換候選」，
+    // 由使用者在預覽裡逐項勾選。這裡刻意不讀任何作者詞勾選框（舊的未接通路徑已移除）。
+    // 自由文字只在使用者真的動過欄位時才更新（見 swOnInput／swOnChange）。
+    // Modal 重繪造成的空欄位不得清掉使用者輸入的特徵，所以這裡不從 DOM 讀它。
+    swSyncAnchorTraits();
+  }
+  function swParseTraitsText(text) {
+    return String(text == null ? "" : text).split(/[,，\n]+/).map(x => x.trim()).filter(Boolean);
+  }
+  /* 有效特徵分成兩個可信度等級，planner 才知道替換候選能不能預設套用：
+   *   traits        = 使用者自由文字親手輸入的外觀特徵（使用者明確確認）
+   *   triggerTraits = LoRA 個人觸發詞推導出的外觀特徵（使用者沒有親手確認）
+   * 同一個詞兩邊都有時以使用者確認的那份為準。 */
+  function swSyncAnchorTraits() {
+    const seen = new Set();
+    const out = [];
+    const push = t => {
+      const k = String(t == null ? "" : t).trim();
+      if (!k || seen.has(k)) return;
+      seen.add(k); out.push(k);
+    };
+    swParseTraitsText(SW.anchor.traitsText).forEach(push);
+    SW.anchor.traits = out;
+    const trigSeen = new Set();
+    SW.anchor.triggerTraits = swAutoTraits().filter(t => {
+      const k = String(t == null ? "" : t).trim();
+      if (!k || trigSeen.has(k) || seen.has(k)) return false;
+      trigSeen.add(k); return true;
+    });
+    return out;
+  }
+  // 角色數量推估：只看來源標籤裡明確的人數線索；看不出來就是「不確定」，不猜。
+  const SW_MULTI_COUNT_TAGS = ["2girls", "2boys", "3girls", "3boys", "4girls", "4boys",
+    "5girls", "5boys", "2others", "3others", "multiple girls", "multiple boys",
+    "group", "couple", "twins", "everyone"];
+  // 單人且指定角色類別的標記：同一張圖同時出現兩種以上，代表人數線索互相矛盾 → 不確定。
+  const SW_SINGLE_CATEGORY_TAGS = ["1girl", "1boy", "1other"];
+  // 通用單人標記：不指定角色類別，因此不與上面的類別標記互相衝突。
+  const SW_GENERIC_SINGLE_TAGS = ["solo", "solo_focus"];
+  function swEstimateCharacterCount(sel) {
+    const list = (Array.isArray(sel) ? sel : []).map(e => String(e && e.t || "").toLowerCase().trim());
+    if (!list.length) return "unknown";
+    // 多人標記優先級最高：只要有明確多人標記就一律判為多人，不看其他線索。
+    for (const t of list) if (SW_MULTI_COUNT_TAGS.indexOf(t) >= 0) return "multi";
+    // 單人類別標記：不同類別同時出現（1girl + 1boy、1girl + 1other…）是互相矛盾，
+    // 不能認定只有一位角色，也不得自行猜測性別 → 一律判為不確定，交由使用者回答。
+    const categories = new Set();
+    for (const t of list) if (SW_SINGLE_CATEGORY_TAGS.indexOf(t) >= 0) categories.add(t);
+    if (categories.size > 1) return "unknown";
+    if (categories.size === 1) return "single";
+    // 只有通用單人標記（solo／solo_focus）也算單人。
+    for (const t of list) if (SW_GENERIC_SINGLE_TAGS.indexOf(t) >= 0) return "single";
+    return "unknown";
+  }
+  // 有效角色數量：多人一律擋下；使用者說不是單人也是多人；不確定且沒回答就是未知。
+  function swEffectiveCharacterCount(sel) {
+    if (SW.countDenied) return 2;
+    const est = swEstimateCharacterCount(sel);
+    if (est === "multi") return 2;
+    if (est === "single") return 1;
+    if (SW.countConfirmed) return 1;
+    return "unknown";
+  }
+  // planner 與 fingerprint 讀的同一份有效來源：只組一次，兩邊都用它。
+  function swEffectiveInput() {
+    swSyncAnchorTraits();
+    const info = swSourceInfo(SW.it || {});
+    const item = swTargetItem(SW.targetName);
+    const anchorName = swEffectiveAnchorName();
+    return {
+      source: {
+        sel: info.sel,
+        posText: swCurrentPosText(),
+        historyExtra: info.extra,
+        historyExtraPresent: info.extraAvailable,
+        negRaw: info.neg,
+        sourceType: info.kind,
+        complete: info.kind !== "unavailable",
+        characterCount: swEffectiveCharacterCount(info.sel)
+      },
+      target: {
+        name: SW.targetName,
+        display: swTargetDisplay(SW.targetName),
+        enabled: item ? item.enabled !== false : false,
+        identityAnchor: SW.anchor.confirmed && anchorName
+          ? { confirmed: true, name: anchorName, traits: SW.anchor.traits.slice(),
+              triggerTraits: (SW.anchor.triggerTraits || []).slice() }
+          : null,
+        authorGroups: swAuthorGroups(item),
+        triggerWords: [],
+        personalTriggers: item && Array.isArray(item.triggers) ? item.triggers.slice() : []
+      }
+    };
+  }
+  function swBuildInput() { return swEffectiveInput(); }
+  function swOverrideList() {
+    return Array.from(SW.overrides.entries())
+      .map(e => [String(e[0]), !!e[1]])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  }
+  // 語意資料版本：slot／alias／互斥規則一改，舊預覽必須失效（fail-closed）。
+  function swSemanticsVersion() {
+    const ts = window.TagSemantics;
+    return (ts && typeof ts.version === "function") ? String(ts.version()) : "none";
+  }
+  // 穩定指紋：涵蓋 planner 的完整有效輸入（來源標籤、作者建議詞、目標 LoRA、逐項選擇）
+  // 與即將寫入的目標值；不因無關的畫面狀態改變。
+  function swFingerprint(input) {
+    // 寫入目標同樣要能分辨「讀不到」與「讀到 null」：
+    // 讀取失敗時指紋會與讀取成功時不同，舊預覽自然失效（fail-closed）。
+    const rdExtra = swRawRead("ui.extra");
+    return window.SmartSwapCore.fingerprint({
+      request: {
+        input: input || swEffectiveInput(),
+        overrides: swOverrideList(),
+        posSource: SW.posSource,
+        semantics: { version: swSemanticsVersion() }
+      },
+      writeTarget: { uiExtra: rdExtra.ok ? rdExtra.value : null, uiExtraReadFailed: !rdExtra.ok }
+    });
+  }
+  function swOpen(it) {
+    if (!window.SmartSwapCore || typeof window.SmartSwapCore.planCharacterSwap !== "function") {
+      toast("換角功能尚未載入，請重新整理頁面再試", "warn"); return;
+    }
+    const info = swSourceInfo(it);
+    if (info.kind === "unavailable") { toast("這筆舊紀錄缺少可用標籤資料，不能智慧換角", "warn"); return; }
+    SW.active = true; SW.it = it; SW.sourceType = info.kind; SW.sourceSel = info.sel;
+    SW.targetName = "";
+    SW.anchor = { name: "", nameOverride: "", traits: [], triggerTraits: [], traitsText: "", confirmed: false };
+    SW.countConfirmed = false; SW.countDenied = false; SW.advancedOpen = false;
+    SW.posSource = "current"; SW.overrides = new Map();
+    SW.plan = null; SW.input = null; SW.fingerprint = ""; SW.stale = false; SW.applying = false;
+    openModal("智慧換角", "");
+    // 先確保 LoRA 清單已載入或正在載入，Modal 才不會停在空清單。
+    swEnsureLoraList();
+    swRender();
+  }
+  // LoRA 清單狀態簽章：只用來判斷「重新載入後畫面是否真的需要重畫」。
+  function swLoraListSignature() {
+    const n = Array.isArray(S.loraList) ? S.loraList.length : 0;
+    return String(S.loraListState || "idle") + ":" + n;
+  }
+  // 沿用既有的 refreshLoraList()，不另建 API 流程。
+  // 清單已載入時不重複請求；載入完成後只在內容真的變了才重畫 Modal。
+  function swEnsureLoraList() {
+    const before = swLoraListSignature();
+    let p = null;
+    try { p = refreshLoraList(); } catch (e) { return; }
+    if (!p || typeof p.then !== "function") return;
+    p.then(() => {
+      if (!SW.active) return;
+      if (swLoraListSignature() !== before) swRender();
+    }, () => { /* 失敗原因由 refreshLoraList 記在 S.loraListError */ });
+  }
+  function swClose() {
+    SW.active = false; SW.it = null; SW.plan = null; SW.input = null;
+    SW.overrides = new Map(); SW.stale = false; SW.applying = false;
+  }
+  function swPlan() {
+    if (!SW.active) return;
+    SW.input = swEffectiveInput();
+    SW.plan = window.SmartSwapCore.planCharacterSwap(SW.input,
+      { TagCategories: window.TagCategories, TagSemantics: window.TagSemantics },
+      { overrides: SW.overrides, posSource: SW.posSource });
+    SW.fingerprint = swFingerprint(SW.input);
+    SW.stale = false;
+    swRender();
+  }
+  function swMarkStale() {
+    if (!SW.active || SW.applying || SW.stale) return;
+    SW.stale = true;
+    swRender();
+  }
+  function swItemLabel(it) {
+    const word = it.to ? it.to.t : (it.candidateTo || it.t);
+    return it.from ? it.from.t + " → " + word : word;
+  }
+  // slot 的白話名稱：優先用語意模組自己的標籤，避免兩處各寫一份而漂移。
+  function swSlotText(it) {
+    const ts = window.TagSemantics;
+    if (ts && typeof ts.slotOf === "function" && it.to) {
+      const info = ts.slotOf(it.to.t);
+      if (info && info.label) return info.label;
+    }
+    const SLOT_TEXT = { hair_color: "髮色", eye_color: "眼睛顏色", hair_length: "頭髮長度", identity: "角色名稱" };
+    return SLOT_TEXT[it.slot] || "";
+  }
+  // 每個項目的白話說明：不顯示 slot 代號、分類代號或作者來源代號。
+  function swItemNote(it) {
+    const SLOT_TEXT = { hair_color: "髮色", eye_color: "眼睛顏色", hair_length: "頭髮長度", identity: "角色名稱" };
+    const CAT_TEXT = { clothing: "服裝", pose: "姿勢", expression: "表情", composition: "構圖",
+      background: "背景", style: "畫風", adult: "成人內容", body: "身體特徵", character: "角色特徵", other: "其他" };
+    if (it.action === "replace") {
+      const s = swSlotText(it);
+      if (it.traitSource === "author-word") {
+        const who = it.authorSource === "civitai-trainedWords"
+          ? "LoRA 作者在 Civitai 提供的建議詞"
+          : (it.authorSource === "local" ? "LoRA 檔案裡的觸發詞" : "LoRA 作者建議的詞");
+        return who + (s ? "跟你原本的是同一種特徵（" + s + "）但值不一樣，兩者互斥" : "跟你原本的標籤不一樣") +
+          "；要不要換由你決定。";
+      }
+      if (it.traitSource === "lora-trigger") {
+        return "LoRA 觸發詞帶出的特徵" + (s ? "（" + s + "）" : "") + "跟你原本的不一樣；要不要換由你決定。";
+      }
+      return s ? "這是" + s + "，跟目標角色不一樣，會換掉。" : "跟目標角色不一樣，會換掉。";
+    }
+    if (it.action === "add") {
+      // 個人 LoRA 觸發詞不會再走「新增」路徑（只有互斥時才會提出替換候選）。
+      return "會加進提示詞。";
+    }
+    if (it.action === "review") {
+      return it.side === "target-author"
+        ? "LoRA 作者建議的詞，系統還不確定適不適合，要不要用由你決定。"
+        : "系統還不確定，要不要用由你決定。";
+    }
+    if (it.action === "unknown") return "看不出是什麼，先原樣保留。";
+    if (it.side === "freetext") return "補充描述逐字保留，不會改寫。";
+    if (it.side === "target-author") return "作者建議詞，與上面的新增／替換是同一個詞，不重複加入。";
+    if (it.group === "generic") return "通用外觀詞，先保留原樣。";
+    const cat = CAT_TEXT[it.cat] || "這項";
+    return "這是" + cat + "，換角色時先保留原樣。";
+  }
+  function swGroup(actions, title) {
+    const act = Array.isArray(actions) ? actions : [actions];
+    const list = (SW.plan.items || []).filter(i => act.indexOf(i.action) >= 0);
+    if (!list.length) return "";
+    const rows = list.map(it => {
+      const checkable = !!it.change && SW.plan.autoApplicable;
+      const label = esc(swItemLabel(it)) + "</span><small>" + esc(swItemNote(it)) + "</small>";
+      return checkable
+        ? '<label class="sw-item"><input type="checkbox" data-sw="item" data-id="' + esc(it.id) + '"' +
+          (it.selected ? " checked" : "") + "> <span>" + label + "</label>"
+        : '<div class="sw-item sw-readonly"><span>' + label + "</div>";
+    }).join("");
+    return "<h3>" + esc(title) + "（" + list.length + "）</h3><div class=\"sw-list\">" + rows + "</div>";
+  }
+  // 摘要用白話句，不用 planner 的原始統計句。
+  function swFriendlySummary(plan) {
+    const c = plan.counts || {};
+    const items = Array.isArray(plan.items) ? plan.items : [];
+    // 只算「真的會套用」的替換／新增；沒勾的另外說，不混在數字裡。
+    const sel = items.filter(i => i.selected);
+    const replaceSel = sel.filter(i => i.action === "replace").length;
+    const addSel = sel.filter(i => i.action === "add").length;
+    const pending = items.filter(i => i.action === "replace" && !i.selected).length;
+    let s = "會換掉 " + replaceSel + " 個標籤、加上 " + addSel + " 個、保留 " + (c.keep || 0) + " 個不動。";
+    if (pending) s += " 另有 " + pending + " 個可以換但還沒勾，勾了才會換。";
+    const unsure = (c.review || 0) + (c.unknown || 0);
+    if (unsure) s += " 另有 " + unsure + " 個目前無法安全判斷，要不要用由你決定。";
+    if (!plan.autoApplicable) s += " 這次不會直接套用。";
+    return s;
+  }
+  // planner 的阻擋理由轉白話：不顯示欄位名、角色數代號等內部術語。
+  function swFriendlyBlock(reason) {
+    const r = String(reason || "");
+    if (r.indexOf("來源資料不足") === 0) return "這張圖缺少可用的原始標籤資料，不能智慧換角。";
+    if (r.indexOf("來源資料不完整") === 0) return "這張圖的資料不完整，不能智慧換角。";
+    if (r.indexOf("來源 Positive 標籤不足") === 0) return "這張圖的原始標籤太少，不能智慧換角。";
+    if (r.indexOf("角色數量不是一位") === 0) return swCountBlockText();
+    if (r.indexOf("來源欄位格式錯誤") === 0) return "這張圖的資料格式不正確，不能智慧換角。";
+    if (r.indexOf("缺少使用者確認的目標身份錨點") === 0) return "還沒確認要換成哪個角色，先在下面打勾確認。";
+    if (r.indexOf("來源為 WD14 推測") === 0) return "這張圖的標籤是從圖片重新推測的，不是原本的設定，只會給你參考，不能直接套用。";
+    return "目前這張圖的資料不足以安全地更換角色。";
+  }
+  function swCountBlockText() {
+    const est = swEstimateCharacterCount(swSourceInfo(SW.it || {}).sel);
+    if (est === "multi") return "這張圖看起來有多位角色，目前一次只能換一位，不能套用。";
+    if (SW.countDenied) return "你說這張圖不只一位角色，目前一次只能換一位，不能套用。";
+    return "還不確定這張圖有幾位角色，請在上面回答一次。";
+  }
+  function swCountHtml() {
+    const est = swEstimateCharacterCount(swSourceInfo(SW.it || {}).sel);
+    if (est === "multi") {
+      return '<p class="ca-recon-warning" role="alert">' + esc(swCountBlockText()) + "</p>";
+    }
+    let head = "";
+    if (SW.countDenied) {
+      head = '<p class="ca-recon-warning" role="alert">' + esc(swCountBlockText()) + "</p>";
+    } else if (SW.countConfirmed) {
+      head = '<p class="meta">你已確認：這張圖只有一位主要角色。</p>';
+    } else if (est === "single") {
+      head = '<p class="meta">從原始標籤看起來只有一位主要角色。</p>';
+    } else {
+      head = '<p class="ca-recon-warning" role="alert">看不出這張圖有幾位角色。<b>這張圖只有一位主要角色嗎？</b></p>';
+    }
+    // 選項必須一直留在畫面上：重繪後若選項消失，使用者的回答就會被清掉。
+    const needOptions = (est === "unknown" || SW.countConfirmed || SW.countDenied);
+    if (!needOptions) return head;
+    return head +
+      '<label class="sw-check"><input type="radio" name="swCount" data-sw="countAnswer" value="yes"' +
+      (SW.countConfirmed ? " checked" : "") + "> 是，只有一位</label>" +
+      '<label class="sw-check"><input type="radio" name="swCount" data-sw="countAnswer" value="no"' +
+      (SW.countDenied ? " checked" : "") + "> 不，不只一位</label>";
+  }
+  function swRender() {
+    const body = $("modalBody");
+    if (!body || !SW.active) return;
+    const sc = body.scrollTop;
+    const info = swSourceInfo(SW.it || {});
+    const plan = SW.plan;
+    const loras = Array.isArray(S.loraList) ? S.loraList : [];
+    const loraState = String(S.loraListState || "idle");
+    const opts = loras.map(l => '<option value="' + esc(l.name) + '"' +
+      (l.name === SW.targetName ? " selected" : "") + ">" + esc(l.display || loraDisplay(l.name)) + "</option>").join("");
+    const anchorName = swEffectiveAnchorName();
+    const autoTraits = swAutoTraits();
+    let html = "";
+
+    // ── 1. 原圖 ──
+    html += "<h3>1. 原圖</h3>";
+    html += '<p class="meta">來源：' + (SW.sourceType === "reconstructed"
+      ? "這張圖的標籤是從圖片重新推測的，不是原始 Prompt。" : "這張歷史圖片的原始 Prompt。") + "</p>";
+    if (SW.sourceType === "reconstructed") {
+      html += '<p class="ca-recon-warning" role="alert"><b>推測資料</b>：標籤是從圖片重新推測的，不能當成原始 Prompt；只提供預覽，不會自動套用。</p>';
+    }
+    html += '<p class="meta">只更換角色，原圖的服裝、姿勢、表情、構圖與背景都會保留。</p>';
+    html += swCountHtml();
+
+    // ── 2. 目標 LoRA ──
+    html += "<h3>2. 目標 LoRA</h3>";
+    if (loraState === "loading" || loraState === "idle") {
+      html += '<p class="meta">正在讀取本機 LoRA 清單…</p>';
+    } else if (loraState === "error") {
+      html += '<p class="ca-recon-warning" role="alert">' +
+        esc(S.loraListError || "讀不到 LoRA 清單，請確認 ComfyUI 已連線後再試。") + "</p>";
+      html += '<p class="meta">請先到右欄「角色 LoRA」按「重新整理」，或確認右上角顯示「ComfyUI 已連線」。</p>';
+    } else if (loras.length) {
+      html += '<select id="swLora" data-sw="target" aria-label="目標 LoRA"><option value="">請選擇…</option>' + opts + "</select>";
+    } else {
+      html += '<p class="meta">目前沒有本機 LoRA 可選，請先到「角色 LoRA」加入。</p>';
+    }
+    if (SW.targetName) {
+      html += '<p class="meta">LoRA：<b>' + esc(swTargetDisplay(SW.targetName)) + "</b></p>";
+      html += '<p class="meta">會寫進提示詞的角色名稱：' +
+        (anchorName ? "<b>" + esc(anchorName) + "</b>" : "<b>（還沒有）</b>") + "</p>";
+      if (!anchorName) {
+        html += '<p class="meta">這個 LoRA 沒有觸發詞，請到下面「進階修正」填上要換成的角色名稱。</p>';
+      }
+      const authorLeft = swTargetItem(SW.targetName)
+        ? loraUnaddedSuggestions(swTargetItem(SW.targetName)) : [];
+      if (authorLeft.length) {
+        html += '<p class="meta">這個 LoRA 有 ' + authorLeft.length + " 個作者建議詞還沒加入我的觸發詞。" +
+          '<button type="button" class="btn btn-ghost btn-sm" data-sw="addAuthor">加入作者建議詞</button></p>';
+      }
+      if (autoTraits.length) {
+        html += '<p class="meta">LoRA 觸發詞裡的外觀特徵：' + esc(autoTraits.join("、")) +
+          "（不會直接加進標籤；只有跟原圖標籤互斥時，才會在下面問你要不要換）</p>";
+      }
+      html += '<label class="sw-check"><input type="checkbox" data-sw="anchorConfirm"' +
+        (SW.anchor.confirmed ? " checked" : "") + (anchorName ? "" : " disabled") +
+        "> 確認要把原圖的角色換成「" + esc(anchorName) + "」</label>";
+    }
+    html += '<p><button type="button" class="btn btn-soft" data-sw="advanced">' +
+      (SW.advancedOpen ? "收起進階修正（選填）" : "進階修正（選填）") + "</button></p>";
+    html += '<div class="sw-advanced"' + (SW.advancedOpen ? "" : " hidden") + ">";
+    html += '<label class="sw-field">角色名稱（一般不用改） <input id="swAnchorName" data-sw="anchorName" type="text" maxlength="120" value="' +
+      esc(SW.anchor.nameOverride || "") + '" placeholder="留空就用 LoRA 的觸發詞"></label>';
+    html += '<label class="sw-field">其他你確認的外觀特徵（選填） <input id="swTraitsText" data-sw="anchorTraitsText" type="text" maxlength="300" value="' +
+      esc(SW.anchor.traitsText || "") + '" placeholder="例如：blonde hair, purple eyes"></label>';
+    html += '<p class="meta">兩項都可以不填；不填時只會更換角色名稱。</p>';
+    html += "</div>";
+
+    // ── 3. 差異預覽 ──
+    html += "<h3>3. 差異預覽（還沒寫入任何東西）</h3>";
+    const canPlan = !!(SW.targetName && SW.anchor.confirmed && anchorName);
+    html += '<p><button type="button" class="btn btn-soft" data-sw="plan"' + (canPlan ? "" : " disabled") + ">產生預覽</button></p>";
+    if (!plan) {
+      html += '<p class="meta">先選 LoRA 並確認要換成哪個角色，再按「產生預覽」。</p>';
+    } else {
+      html += '<p class="meta">' + esc(swFriendlySummary(plan)) + "</p>";
+      plan.blockReasons.forEach(r => {
+        html += '<p class="ca-recon-warning" role="alert">' + esc(swFriendlyBlock(r)) + "</p>";
+      });
+      html += swGroup("replace", "會替換") + swGroup("add", "會新增") +
+        swGroup("keep", "會保留") + swGroup(["review", "unknown"], "目前無法安全判斷");
+      const view = window.SmartSwapCore.buildApplyView(plan, SW.input);
+      html += '<section class="prompt-diff"><h3>套用後的正向標籤</h3><pre>' +
+        esc(view.sel.map(e => e.t).join(", ") || "（沒有標籤）") + "</pre></section>";
+      html += "<h3>補充描述</h3>";
+      html += '<label class="sw-check"><input type="radio" name="swPos" data-sw="posSource" value="current"' +
+        (SW.posSource === "current" ? " checked" : "") + "> 保留目前的補充描述</label>";
+      html += '<pre class="sw-preview">' + esc(swCurrentPosText() || "（空的）") + "</pre>";
+      html += '<label class="sw-check"><input type="radio" name="swPos" data-sw="posSource" value="history"' +
+        (SW.posSource === "history" ? " checked" : "") + (info.extraAvailable ? "" : " disabled") +
+        "> 改用原圖的補充描述</label>";
+      html += '<pre class="sw-preview">' + (info.extraAvailable ? esc(info.extra || "（空的）") : "（這筆紀錄沒有可用的補充描述）") + "</pre>";
+      html += '<section class="prompt-diff"><h3>最後會寫入的補充描述</h3><pre>' +
+        esc(view.posText || "（空的）") + "</pre></section>";
+      html += '<p class="meta">Negative Prompt 完全不處理，逐字不變。</p>';
+      if (plan.targetLora.willEnableOnConfirm) {
+        html += '<p class="meta">確認後才會啟用這個 LoRA；取消不會動到它。</p>';
+      }
+      if (SW.stale) {
+        html += '<p class="ca-recon-warning" role="alert">資料在預覽期間改變了，請按「產生預覽」重新看一次。</p>';
+      }
+    }
+    html += '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>取消</button>' +
+      '<button type="button" class="btn btn-primary" data-sw="apply"' +
+      (!plan || !plan.autoApplicable || SW.stale ? " disabled" : "") + ">確認套用</button></div>";
+    body.innerHTML = html;
+    body.scrollTop = sc;
+  }
+  function swOnClick(e) {
+    const b = e.target.closest && e.target.closest("[data-sw]");
+    if (!b || !SW.active) return;
+    const kind = b.dataset.sw;
+    if (kind === "plan") { swReadForm(); swPlan(); }
+    else if (kind === "apply") swApply();
+    else if (kind === "advanced") { SW.advancedOpen = !SW.advancedOpen; swRender(); }
+    else if (kind === "addAuthor") {
+      const item = swTargetItem(SW.targetName);
+      if (!item) return;
+      loraAddAuthorWords(item.name, loraUnaddedSuggestions(item), "Civitai");
+      swRender();
+    }
+  }
+  function swOnChange(e) {
+    if (!SW.active || SW.applying) return;
+    const el = e.target, kind = el && el.dataset ? el.dataset.sw : "";
+    if (!kind) return;
+    if (kind === "target") {
+      const next = el.value || "";
+      if (next !== SW.targetName) {
+        // 舊目標的身份確認、特徵與勾選全部作廢；新 LoRA 必須重新確認，不可沿用。
+        SW.targetName = next;
+        SW.anchor = { name: "", nameOverride: "", traits: [], triggerTraits: [], traitsText: "", confirmed: false };
+        SW.overrides = new Map();
+        SW.plan = null;
+        SW.input = null;
+        SW.fingerprint = "";
+        SW.stale = false;
+      }
+      swRender(); return;
+    }
+    // 自由文字特徵：使用者確實動過欄位（失焦後的最終值）才更新狀態。
+    if (kind === "anchorTraitsText") SW.anchor.traitsText = String(el.value || "");
+    if (kind === "anchorName") SW.anchor.nameOverride = String(el.value || "");
+    swReadForm();
+    if (kind === "item") { SW.overrides.set(el.dataset.id, !!el.checked); swPlan(); return; }
+    if (kind === "posSource") { swPlan(); return; }
+    if (kind === "countAnswer") { if (SW.plan) swPlan(); else swRender(); return; }
+    swRender();
+  }
+  function swOnInput(e) {
+    if (!SW.active || SW.applying) return;
+    const el = e.target, kind = el && el.dataset ? el.dataset.sw : "";
+    // 自由文字特徵由 input 事件直接更新狀態；不重繪（重繪會打斷輸入）。
+    if (kind === "anchorTraitsText") {
+      SW.anchor.traitsText = String(el.value || "");
+      swSyncAnchorTraits();
+      return;
+    }
+    if (kind === "anchorName") {
+      SW.anchor.nameOverride = String(el.value || "");
+      swSyncAnchorTraits();
+      return;
+    }
+  }
+  /* ── 套用交易：準備 → 寫入 → 讀回驗證 → 失敗則回復 ────────────────
+     localStorage 沒有跨 key 的原子交易；這裡用「快照 + 最小寫入 + 讀回驗證 +
+     補償式回復」達到本機可接受的可靠性。任何失敗都不宣稱已套用。 */
+  // 讀取結果必須分清楚三種情形：讀到 null（key 不存在）、讀到字串、讀取例外。
+  // 讀取例外不可被當成 null，否則會把「讀不到」誤判成「不存在」，
+  // 進而在回復時把原本存在的值清掉。
+  function swRawRead(key) {
+    try {
+      const v = localStorage.getItem(key);
+      return { ok: true, value: (v === undefined) ? null : v };
+    } catch (e) {
+      return { ok: false, value: null, error: String((e && e.message) || e) };
+    }
+  }
+  function swRawSet(key, raw) {
+    try {
+      if (raw === null || raw === undefined) {
+        if (typeof localStorage.removeItem === "function") localStorage.removeItem(key);
+        return true;
+      }
+      localStorage.setItem(key, String(raw));
+      return true;
+    } catch (e) { return false; }
+  }
+  // 交易會碰到的四個 key：快照、回復與回復後的讀回比對都以此為準。
+  const SW_SNAPSHOT_KEYS = ["sel", "ui.extra", "ui.loras", "ui.loras.migrationBackup"];
+  function swPrepare() {
+    // 快照的 key 名稱必須與 localStorage 的 key 完全一致，
+    // 否則回復後的逐 key 讀回比對會拿到 undefined 而誤判回復失敗。
+    const raw = {};
+    // 必要快照讀取失敗時立刻中止：不可把讀取例外當成 null 繼續交易，
+    // 也不可因為讀不到就去清空原本存在的 key。
+    for (const k of SW_SNAPSHOT_KEYS) {
+      const rd = swRawRead(k);
+      if (!rd.ok) {
+        const err = new Error("snapshot-read-failed:" + k);
+        err.snapshotKey = k;
+        err.cause = rd.error;
+        throw err;
+      }
+      raw[k] = rd.value;
+    }
+    return {
+      raw: raw,
+      memSel: window.Tags.snapshot(),
+      memLoras: JSON.parse(JSON.stringify(Array.isArray(S.loras) ? S.loras : [])),
+      domPos: swCurrentPosText()
+    };
+  }
+  function swCommit(view, enableNeeded) {
+    const written = [];
+    // 1) LoRA：最容易失敗，先做。
+    if (enableNeeded) {
+      S.loras = loraSet(S.loras, SW.targetName, { enabled: true });
+      if (!loraSave()) throw new Error("lora-save-failed");
+      written.push("loras");
+    }
+    // 2) 補充描述
+    try { localStorage.setItem("ui.extra", view.posText); }
+    catch (e) { throw new Error("extra-write-failed"); }
+    written.push("extra");
+    // 3) 標籤選取：只寫 sel，不動其他偏好。
+    const r = window.Tags.replaceSelection(view.sel);
+    if (!r || r.ok !== true) throw new Error("sel-write-failed");
+    written.push("sel");
+    return written;
+  }
+  function swVerify(view, enableNeeded, written) {
+    // 標籤選取
+    if (written.indexOf("sel") >= 0) {
+      const rdSel = swRawRead("sel");
+      if (!rdSel.ok) throw new Error("sel-readback-failed");
+      let parsed = null;
+      try { parsed = JSON.parse(rdSel.value == null ? "null" : rdSel.value); } catch (e) { parsed = null; }
+      if (!Array.isArray(parsed)) throw new Error("sel-readback-failed");
+      const want = view.sel.map(x => [x.t, x.w]);
+      const got = parsed.map(x => [x && x.t, x && x.w]);
+      if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error("sel-readback-mismatch");
+    }
+    // 補充描述
+    if (written.indexOf("extra") >= 0) {
+      const rdExtra = swRawRead("ui.extra");
+      if (!rdExtra.ok) throw new Error("extra-readback-failed");
+      const a = String(rdExtra.value == null ? "" : rdExtra.value);
+      const b = String(view.posText == null ? "" : view.posText);
+      if (a !== b) throw new Error("extra-readback-mismatch");
+    }
+    // LoRA：以內容語意確認，不比對位元組。
+    if (written.indexOf("loras") >= 0) {
+      const rdLoras = swRawRead("ui.loras");
+      if (!rdLoras.ok) throw new Error("loras-readback-failed");
+      let obj = null;
+      try { obj = rdLoras.value == null ? null : JSON.parse(rdLoras.value); } catch (e) { obj = null; }
+      if (!obj || obj.v !== 2 || !Array.isArray(obj.items)) throw new Error("loras-readback-failed");
+      const hit = obj.items.find(it => it && it.name === SW.targetName);
+      if (!hit || hit.enabled !== true) throw new Error("loras-readback-mismatch");
+    }
+  }
+  function swRollback(snap) {
+    const issues = [];
+    // 標籤選取：儲存值與記憶體一起回復
+    let r = null;
+    try { r = window.Tags.restoreSelectionRaw(snap.raw["sel"], snap.memSel); }
+    catch (e) { r = null; }
+    if (!r || r.ok !== true) issues.push("sel");
+    // 補充描述
+    if (!swRawSet("ui.extra", snap.raw["ui.extra"])) issues.push("extra");
+    // LoRA 設定與遷移備份
+    if (!swRawSet("ui.loras", snap.raw["ui.loras"])) issues.push("loras");
+    if (!swRawSet("ui.loras.migrationBackup", snap.raw["ui.loras.migrationBackup"])) issues.push("loras-backup");
+    // 記憶體與畫面
+    S.loras = JSON.parse(JSON.stringify(snap.memLoras));
+    const p = $("pos");
+    if (p) p.value = snap.domPos;
+    try { renderLoraSelected(); renderLoraPick(); renderLoraTriggers(); } catch (e) { /* ignore */ }
+    try { updateWarn(); } catch (e) { /* ignore */ }
+    // 讀回驗證回復結果：四個 key 都要「成功讀到」才比對。
+    // 讀取例外或值不一致，一律算回復失敗，不可宣稱回復成功。
+    SW_SNAPSHOT_KEYS.forEach(k => {
+      const rd = swRawRead(k);
+      if (!rd.ok) { issues.push(k + "-read-failed"); return; }
+      if (rd.value !== snap.raw[k]) issues.push(k + "-verify");
+    });
+    return { ok: issues.length === 0, issues: issues };
+  }
+  function swApply() {
+    if (!SW.active || !SW.plan || SW.applying) return;
+    const plan = SW.plan;
+    if (!plan.autoApplicable) { toast("目前來源不安全，不能自動套用", "warn"); return; }
+    if (S.running || S.starting) { toast("現在正在生圖，請等這次生成結束再套用", "warn"); return; }
+    if (SW.stale || swFingerprint() !== SW.fingerprint) {
+      SW.stale = true; toast("資料已變更，請重新產生預覽後再套用", "warn"); swRender(); return;
+    }
+    const view = window.SmartSwapCore.buildApplyView(plan, SW.input);
+    if (!view.applyable) { toast("目前來源不安全，不能自動套用", "warn"); return; }
+    const item = swTargetItem(SW.targetName);
+    if (!item) { SW.stale = true; toast("目標 LoRA 已不存在，請重新選擇", "warn"); swRender(); return; }
+    if (S.loraMigrationBlocked) { toast("LoRA 資料尚未完成安全遷移，未寫入任何內容", "err"); return; }
+    const before = window.Tags.snapshot();
+    const sameSel = JSON.stringify(before.map(x => [x.t, x.w])) ===
+      JSON.stringify(view.sel.map(x => [x.t, x.w]));
+    const currentPos = swCurrentPosText();
+    const enableNeeded = plan.targetLora.willEnableOnConfirm && item.enabled === false;
+    // 沒有任何正向變更時不獨自啟用 LoRA，避免「只開了一條 LoRA」的半套狀態。
+    if (sameSel && view.posText === currentPos) {
+      toast("沒有可套用的變更", "warn"); return;
+    }
+    SW.applying = true;
+    try {
+      SW.anchor.name = swEffectiveAnchorName();
+      // 快照必須在 try 內準備：快照失敗時還沒寫入任何東西，
+      // 也不能對一份從未成功建立的快照做回復。
+      let snap = null;
+      try {
+        snap = swPrepare();
+      } catch (e) {
+        SW.stale = true;
+        toast("讀不到目前的資料，已中止套用，沒有寫入任何東西。請重新整理頁面後再試", "err", 9000);
+        try { swRender(); } catch (e2) { /* ignore */ }
+        return;
+      }
+      let written = [];
+      try {
+        written = swCommit(view, enableNeeded);
+        swVerify(view, enableNeeded, written);
+      } catch (e) {
+        const rb = swRollback(snap);
+        SW.stale = true;
+        if (rb.ok) {
+          toast("套用沒有完成，資料已回復原狀，請重新預覽後再試", "err", 6000);
+        } else {
+          toast("套用失敗，而且資料回復狀態無法確認。請重新整理頁面確認標籤與 LoRA 設定後再操作", "err", 9000);
+        }
+        try { swRender(); } catch (e2) { /* ignore */ }
+        return;
+      }
+      // 全部讀回驗證通過，才同步畫面並收工。
+      const p = $("pos");
+      if (p) p.value = view.posText;
+      if (enableNeeded) {
+        try { renderLoraSelected(); renderLoraPick(); renderLoraTriggers(); } catch (e) { /* ignore */ }
+      }
+      updateWarn();
+      closeModal(); closeLightbox();
+      toast("已套用換角：替換 " + plan.counts.replace + "、新增 " + plan.counts.add +
+        "；補充描述已按你選的來源寫入", "ok");
+    } finally {
+      // 無論成功或失敗，套用狀態都必須確實恢復，畫面才不會卡住不能操作。
+      SW.applying = false;
+    }
+  }
+  /* ==== SMART_SWAP_UI_END ==== */
   function confirmDelete(it) {
     if (!it) return;
     if (!S.outOk) {
@@ -3113,6 +4126,8 @@
   }
 
   function closeModal() {
+    if (SW.active) swClose();
+    S.histModalOpen = false;
     if (PV) {
       const main = $("pvMain");
       if (main) { main.onerror = null; main.removeAttribute("src"); }
@@ -3599,6 +4614,92 @@
     CV.debounce = setTimeout(() => cvRunSearch(true), 280);
   }
 
+  function cvSetDownload(vid, state, message) {
+    CV.download = { vid, state, message };
+    renderExplore();
+  }
+
+  // 下載成功後才把「同一版本」的作者建議寫入既有 ui.loras v2 結構。
+  // 只動 authorSuggestions.civitai；個人觸發詞、autoTrigger、Prompt 與既有審核流程都不碰。
+  function cvSaveDownloadedAuthor(name, vid, author) {
+    const cur = loraItem(name);
+    S.loras = loraSet(S.loras, name, { authorSuggestions: {
+      local: cur ? cur.authorSuggestions.local : { groups: [] },
+      civitai: {
+        versionId: vid,
+        groups: loraNormGroups(author && author.groups),
+        fetchedAt: Number(author && author.fetchedAt) || Date.now(),
+        fingerprint: String((author && author.fingerprint) || "")
+      }
+    }});
+    loraSave();
+  }
+
+  const CV_DL_TIMEOUT_MS = 10 * 60 * 1000;
+  let cvDlAbort = null, cvDlTimer = null, cvDlTimedOut = false;
+
+  function cvCancelRequest(vid) {
+    fetch("/api/civitai/download/cancel", {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-SimpleUI": "1" },
+      body: JSON.stringify({ versionId: Number(vid) })
+    }).catch(() => {});
+  }
+
+  function cvCancelDownload() {
+    if (CV.download.state !== "loading" || !CV.download.vid) return;
+    if (cvDlAbort) cvDlAbort.abort();
+  }
+
+  async function cvDownload(vid) {
+    if (CV.download.state === "loading") {
+      toast("已有下載正在進行，請等它完成或先按「取消下載」。", "warn", 4000);
+      return;
+    }
+    const raw = String(vid || "");
+    if (!/^\d{1,10}$/.test(raw)) return;
+    const ctl = new AbortController();
+    cvDlAbort = ctl;
+    cvDlTimedOut = false;
+    cvDlTimer = setTimeout(() => { cvDlTimedOut = true; ctl.abort(); }, CV_DL_TIMEOUT_MS);
+    cvSetDownload(Number(raw), "loading", "正在從 Civitai 下載並安裝，請稍候…（可按「取消下載」停止）");
+    try {
+      const r = await fetch("/api/civitai/download/start", {
+        method: "POST", cache: "no-store", signal: ctl.signal,
+        headers: { "Content-Type": "application/json", "X-SimpleUI": "1" },
+        body: JSON.stringify({ versionId: Number(raw) })
+      });
+      const j = await loraReadJSON(r);
+      if (!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || ("HTTP " + r.status));
+      const name = String((j.file && j.file.name) || "");
+      if (!loraNameOk(name)) throw new Error("模型已安裝，但回傳的名稱不正確。請按「角色 LoRA」視窗的「重新整理」確認。");
+      cvSaveDownloadedAuthor(name, Number(raw), j.author);
+      await refreshLoraList(true);
+      renderLoraSelected();
+      renderLoraPick();
+      renderLoraTriggers();
+      cvSetDownload(Number(raw), "done",
+        `已安裝「${name}」。作者建議詞已保存，請到「角色 LoRA → 觸發詞」確認後再加入我的觸發詞。`);
+      toast("模型已安裝，作者建議詞已保存。", "ok", 4000);
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        const msg = cvDlTimedOut ? "下載逾時，已停止。" : "已取消下載。";
+        cvCancelRequest(raw);   // 通知後端停止串流與清理暫存檔
+        cvSetDownload(Number(raw), "error",
+          msg + "若檔案已完成傳輸，模型可能仍會安裝，請重新整理清單確認。");
+        toast(msg, "warn", 5000);
+      } else {
+        const msg = cvTranslate(e);
+        cvSetDownload(Number(raw), "error", msg);
+        toast(msg, "err", 6000);
+      }
+    } finally {
+      clearTimeout(cvDlTimer);
+      cvDlTimer = null;
+      cvDlAbort = null;
+    }
+  }
+
   function cvOpenModal() {
     cvLoadStatus(true);
     cvKeyRefresh();          // 每次開啟都重新向後端取得 Key 狀態
@@ -3626,8 +4727,10 @@
     if (k.state === "loading") status.textContent = "正在讀取 Civitai API Key 狀態…";
     else if (k.configured) {
       status.textContent = "已設定 Civitai API Key" +
-        (k.username ? "：" + esc(k.username) + (k.tier ? "（" + esc(k.tier) + "）" : "（尚未測試連線）") : "") +
-        (k.error ? " · " + esc(k.error) : "");
+        (k.username
+          ? "：" + k.username + (k.tier ? "（" + k.tier + "）" : "")
+          : "（尚未測試連線）") +
+        (k.error ? " · " + k.error : "");
     } else status.textContent = "未設定 Civitai API Key（仍可匿名搜尋公開 LoRA）";
     $("cvKeyEdit").hidden = k.formOpen;
     $("cvKeyTest").hidden = !k.configured || k.formOpen;
@@ -3660,7 +4763,9 @@
 
   function cvKeyRefresh() {
     const k = CV.key;
-    k.state = "loading"; renderKeyUI();
+    k.state = "loading";
+    k.result = ""; k.resultKind = "";   // 舊的成功／失敗訊息不跨次開啟殘留
+    renderKeyUI();
     return fetch("/api/civitai/key/status", { cache: "no-store" })
       .then(async r => {
         const j = await r.json().catch(() => ({}));
@@ -3689,6 +4794,7 @@
         const j = await r.json().catch(() => ({}));
         if (!r.ok || !j.ok) throw new Error(cvKeyMsg(r, j));
         k.configured = true; k.formOpen = false;
+        k.username = ""; k.tier = "";   // 換了新金鑰，舊的測試結果不再代表它
         k.result = "金鑰已儲存，建議按「測試連線」確認。"; k.resultKind = "ok";
       })
       .catch(e => { k.result = e.message || "儲存失敗，請再試一次。"; k.resultKind = "err"; })
@@ -3773,7 +4879,9 @@
     const stats = item.stats || {};
     // 圖片只取自「決定卡片等級的那個版本」，不跨版本混用。
     const cover = cvPickImage(bestInfo.version, item, CV.nsfw);
-    const versions = (item.versions || []).map(v => {
+    const versions = (item.versions || []).filter(v =>
+      !CV.hideBad || cvClassify(v.baseModel, v.baseModelType, ckptBase).level < 3
+    ).map(v => {
       const c = cvClassify(v.baseModel, v.baseModelType, ckptBase);
       const lv = CV_LEVELS.find(x => x.key === c.key) || CV_LEVELS[2];
       const words = (v.trainedWords || []).slice(0, 8).join(", ");
@@ -3781,13 +4889,18 @@
       const file = f
         ? `<div class="cv-file">${esc(f.name)} · ${esc(f.format || "未知格式")} · ${esc(Math.round(f.sizeKB || 0).toLocaleString())} KB${f.primary ? " · 主要檔" : ""}</div>`
         : `<div class="cv-file">沒有可讀取的檔案資訊</div>`;
+      const canDownload = !!(f && f.primary && /\.safetensors$/i.test(f.name || ""));
+      const busy = CV.download.state === "loading" && CV.download.vid === v.id;
+      const dl = canDownload
+        ? `<button type="button" class="btn btn-soft btn-sm cv-dl" data-cv-download="${esc(String(v.id))}" ${busy ? "disabled" : ""}>${busy ? "正在下載…" : "下載並安裝"}</button>`
+        : "";
       return `<div class="cv-ver">
         <div class="cv-ver-head">${cvBadge(lv)}<b>${esc(v.name || "未命名版本")}</b></div>
         <div class="cv-meta">基底：${esc(v.baseModel || "未知")}${v.baseModelType ? " · " + esc(v.baseModelType) : ""} · ${esc(lv.label)}</div>
         <div class="cv-meta">${esc(c.reason || "")}</div>
         ${words ? `<div class="cv-words">觸發詞：${esc(words)}</div>` : ""}
         ${file}
-        <a class="cv-link" href="${esc(cvVersionUrl(item.modelId, v.id))}" target="_blank" rel="noopener noreferrer">在 Civitai 開啟這個版本 ↗</a>
+        <div class="cv-ver-acts">${dl}<a class="cv-link" href="${esc(cvVersionUrl(item.modelId, v.id))}" target="_blank" rel="noopener noreferrer">在 Civitai 開啟這個版本 ↗</a></div>
       </div>`;
     }).join("");
     const thumb = cover
@@ -3812,6 +4925,16 @@
 
   function renderExplore() {
     renderKeyUI();
+    const dlBox = $("cvDlStatus");
+    if (dlBox) {
+      const d = CV.download;
+      dlBox.hidden = d.state === "idle" && !d.message;
+      dlBox.className = "cv-dl-status" +
+        (d.state === "error" ? " bad" : d.state === "done" ? " ok" : "");
+      dlBox.textContent = d.message || "";
+    }
+    const dlCancel = $("cvDlCancel");
+    if (dlCancel) dlCancel.hidden = CV.download.state !== "loading";
     const head = $("cvCkptInfo");
     if (head) {
       const c = CV.ckpt;
@@ -3848,7 +4971,12 @@
       return;
     }
     const ckptBase = CV.ckpt && CV.ckpt.baseModel ? CV.ckpt.baseModel : null;
-    const sorted = cvSortItems(CV.items, ckptBase);
+    const visible = cvFilterItems(CV.items, CV.hideBad, ckptBase);
+    if (!visible.length) {
+      box.innerHTML = `<p class="lora-empty">目前 ${CV.items.length} 個結果全部是「不建議」。取消勾選「隱藏不建議」就能看到。</p>`;
+      return;
+    }
+    const sorted = cvSortItems(visible, ckptBase);
     const groups = [[], [], [], []];
     sorted.forEach(it => {
       const b = cvBestVersion(it.versions, ckptBase);
@@ -4018,8 +5146,9 @@
         <span class="lora-pick-state">${on ? "已加入" : "加入"}</span>
         <button type="button" class="btn btn-ghost btn-sm" data-lora-act="triggers">觸發詞</button>
         <button type="button" class="btn btn-danger btn-sm lora-recycle" data-lora-act="recycle"
-          title="移至 Windows 資源回收筒" aria-label="刪除 ${esc(x.display)}" ${recycling ? "disabled" : ""}>
+          title="移至 Windows 資源回收筒（可還原，不會永久刪除）" aria-label="將 ${esc(x.display)} 移至資源回收筒" ${recycling ? "disabled" : ""}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v5m4-5v5"/></svg>
+          <span>移至回收筒</span>
         </button>
       </div>`;
     }).join("");
@@ -4142,7 +5271,9 @@
         </div>
         <p class="meta">取消版本連結只會移除作者建議來源，不會刪除你自己的觸發詞，也不影響生圖。</p>
         ${cvStatus}
-        ${cv.versionId ? loraRenderAuthorGroups(cv.groups, "civitai") : ""}
+        ${cv.versionId ? loraRenderAuthorGroups(cv.groups, "civitai") +
+          (cv.groups.length
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-lora-act="use-cv">全部加入我的觸發詞</button>` : "") : ""}
       </section>`;
 
     box.innerHTML = `
@@ -4451,6 +5582,9 @@
     } else if (act === "use-meta") {
       const groups = it.authorSuggestions.local.groups;
       loraAddAuthorWords(it.name, groups.reduce((a, g) => a.concat(g), []));
+    } else if (act === "use-cv") {
+      const groups = it.authorSuggestions.civitai.groups;
+      loraAddAuthorWords(it.name, groups.reduce((a, g) => a.concat(g), []), "Civitai");
     } else if (act === "add-group" || act === "add-word") {
       const src = t.dataset.src === "civitai" ? "civitai" : "local";
       const gi = Number(t.dataset.g);
@@ -5196,11 +6330,20 @@
     $("cvSort").onchange = () => { CV.sort = $("cvSort").value; cvRunSearch(true); };
     $("cvPeriod").onchange = () => { CV.period = $("cvPeriod").value; cvRunSearch(true); };
     $("cvNsfw").onchange = () => { CV.nsfw = !!$("cvNsfw").checked; cvRunSearch(true); };
+    $("cvHideBad").checked = !!CV.hideBad;
+    $("cvHideBad").onchange = () => {
+      CV.hideBad = !!$("cvHideBad").checked;
+      saveJSON("ui.cvHideBad", CV.hideBad);
+      renderExplore();
+    };
     $("cvResults").addEventListener("click", e => {
       if (e.target && e.target.id === "cvRetry") { cvRunSearch(true); return; }
+      const dl = e.target && e.target.closest("[data-cv-download]");
+      if (dl) { cvDownload(dl.dataset.cvDownload); return; }
       const pv = e.target && e.target.closest("[data-cv-preview]");
       if (pv) cvOpenPreview(pv.dataset.cvPreview);
     });
+    $("cvDlCancel").onclick = cvCancelDownload;
 
     // 角色 LoRA：選取清單在主畫面，搜尋／觸發詞在視窗
     renderLoraSelected();
@@ -5439,6 +6582,7 @@
     $("lbRestore").onclick = () => { reusePrompt(S.lbList[S.lbIndex]); closeLightbox(); };
     $("lbApply").onclick = () => caOpen(S.lbList[S.lbIndex]);
     $("lbCompose").onclick = () => cpOpen(S.lbList[S.lbIndex]);
+    if ($("lbSwap")) $("lbSwap").onclick = () => swOpen(S.lbList[S.lbIndex]);
     $("lbReverse").onclick = reverseLightboxImage;
 
     // 視窗
@@ -5454,6 +6598,12 @@
     $("modalBody").addEventListener("click", cpOnClick);
     $("modalBody").addEventListener("change", cpOnChange);
     $("modalBody").addEventListener("keydown", cpOnKeydown);
+    // 智慧換角：與分類套用／素材組合共用 modalBody，但只用 data-sw，互不干擾。
+    $("modalBody").addEventListener("click", swOnClick);
+    $("modalBody").addEventListener("change", swOnChange);
+    $("modalBody").addEventListener("input", swOnInput);
+    window.addEventListener("tags:change", () => { if (SW.active && !SW.applying) swMarkStale(); });
+    $("pos").addEventListener("input", () => { if (SW.active && !SW.applying) swMarkStale(); });
 
     // 進階設定：行內收合，記住展開狀態
     const advBox = $("advBox");

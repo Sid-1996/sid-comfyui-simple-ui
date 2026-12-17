@@ -1049,6 +1049,17 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: var(--a
 .cv-words, .cv-file { font-size: 11px; line-height: 1.6; color: var(--text-2); word-break: break-word; }
 .cv-link { font-size: 11.5px; color: var(--accent-2); text-decoration: none; }
 .cv-link:hover { color: var(--text); text-decoration: underline; }
+.cv-ver-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cv-dl { flex: none; }
+.cv-dl-bar { display: flex; align-items: center; gap: 8px; }
+.cv-dl-bar .cv-dl-status { flex: 1; min-width: 0; }
+.cv-dl-status {
+  margin: 8px 0 0; padding: 7px 10px; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 11.5px; line-height: 1.6; word-break: break-word;
+}
+.cv-dl-status.ok { color: var(--ok); border-color: var(--ok); }
+.cv-dl-status.bad { color: var(--err); border-color: var(--err); }
 .cv-pv { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }
 .cv-pv-stage {
   width: 180px; height: 225px; overflow: hidden;
@@ -1191,7 +1202,7 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: var(--a
 }
 .lora-pick-state { flex: none; font-size: 11px; color: var(--muted); }
 .lora-pick.on .lora-pick-state { color: var(--accent-2); }
-.lora-recycle { flex: none; width: 30px; padding: 0; }
+.lora-recycle { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; white-space: nowrap; }
 .lora-recycle svg { width: 14px; height: 14px; }
 .lora-trig-panel {
   display: grid; gap: 8px;
@@ -1674,6 +1685,47 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 .rev-tag.adult { border-color: rgba(248, 113, 113, .42); }
 .rev-tag.adult.on { background: rgba(248, 113, 113, .15); border-color: var(--err); }
 .rev-tag.dim { opacity: .5; cursor: default; }
+
+/* ── 智慧換角：預覽項目／身份確認／補充描述來源 ── */
+.sw-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; }
+.sw-item {
+  display: block; padding: 7px 9px; border: 1px solid var(--border);
+  border-radius: var(--r-md); background: var(--bg-2); line-height: 1.6;
+}
+.sw-item:hover { border-color: var(--accent-line); }
+.sw-item > span { color: var(--text); font-weight: 600; }
+.sw-item small { display: block; color: var(--muted); font-size: var(--fs-xs); }
+.sw-item.sw-readonly { cursor: default; opacity: .85; }
+.sw-item input[type="checkbox"] { margin-right: 6px; vertical-align: middle; }
+.sw-field { display: block; margin: 8px 0; color: var(--text-2); }
+.sw-field input[type="text"] {
+  display: block; width: 100%; max-width: 460px; margin-top: 4px;
+  padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--bg-2); color: var(--text); font: inherit;
+}
+.sw-traits { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.sw-trait {
+  padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--bg-2); color: var(--text-2); font-size: var(--fs-xs); cursor: pointer;
+}
+.sw-trait:hover { border-color: var(--accent-line); }
+.sw-check { display: block; margin: 7px 0; line-height: 1.6; color: var(--text-2); cursor: pointer; }
+.sw-check input { margin-right: 6px; vertical-align: middle; }
+.sw-preview {
+  margin: 4px 0 8px; padding: 8px 10px; max-height: 120px; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--bg-2); color: var(--text-2); white-space: pre-wrap; word-break: break-word;
+}
+/* 進階修正（選填）：預設收起，收起時不可見 */
+.sw-advanced {
+  margin: 4px 0 12px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.sw-advanced[hidden] { display: none; }
+.sw-advanced .sw-field:last-of-type { margin-bottom: 2px; }
+.sw-advanced p.meta { margin: 4px 0 0; }
+
 /* ── 素材增量組合（加入素材…）：來源列 / 來源搜尋 / 候選與預覽 ── */
 .cp-sources { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
 .cp-source {
@@ -1932,8 +1984,9 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
   cursor: pointer;
 }
 .hist-more:hover { background: var(--surface-3); }
-.hist-tools, .hist-add-root { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.hist-add-root input {
+.hist-tools, .hist-add-root, .hist-search { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.hist-add-root input,
+.hist-search input {
   flex: 1 1 240px;
   min-width: 0;
   padding: 8px 10px;
@@ -1943,6 +1996,14 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
   color: var(--text);
   font: 400 var(--fs-xs)/1.4 var(--font);
 }
+/* 搜尋狀態列：固定一行高度，不讓版面因載入中／錯誤而跳動 */
+.hist-search-status {
+  min-height: 18px;
+  margin: 0 0 4px;
+  font: 400 var(--fs-xs)/1.5 var(--font);
+  color: var(--muted);
+}
+.hist-search-status.is-error { color: var(--warn); }
 .hist-roots { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; }
 .hist-root {
   display: flex; align-items: center; gap: 8px;

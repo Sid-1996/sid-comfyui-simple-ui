@@ -38,6 +38,14 @@
 | `history_reuse_test.mjs` | 文字／完整還原分流、確認流程、snapshot 與生成整合；用假 localStorage | `node devtools/history_reuse_test.mjs` | 純資料 + stub storage；無服務 |
 | `category_apply_test.mjs` | 分類套用 planner 純資料（搭配真正的 `tag_categories.js`） | `node devtools/category_apply_test.mjs` | 不開瀏覽器、不連 ComfyUI |
 | `category_apply_ui_test.mjs` | 分類套用 UI 層：渲染、事件、XSS 轉義、單次提交、不碰 neg／設定 | `node devtools/category_apply_ui_test.mjs` | 極小 DOM stub；無瀏覽器、無服務 |
+| `history_db_test.py` | 歷史資料庫核心：ingest／分頁／排序／軟刪除／root 授權／安全邊界 | `python devtools/history_db_test.py` | 暫存目錄 + 獨立 SQLite；不碰正式 DB |
+| `history_created_at_test.py` | `created_at` 毫秒／奈秒統一與 cursor 分頁 | `python devtools/history_created_at_test.py` | 暫存目錄 + 獨立 SQLite；不碰正式 DB |
+| `history_prompt_sel_compat_test.py` | `sel`／分類套用資料的相容契約 | `python devtools/history_prompt_sel_compat_test.py` | 暫存目錄 + 獨立 SQLite；不碰正式 DB |
+| `history_pending_ui_test.mjs` | pending 暫存、API 路由與前端取用 | `node devtools/history_pending_ui_test.mjs` | 讀原始碼 + stub；無瀏覽器、無服務 |
+| `history_dimensions_test.py` | 生成尺寸寫入契約：正式欄位 `width`/`height`、舊別名 `w`/`h`、非法值不落地、列表與燈箱顯示來源 | `python devtools/history_dimensions_test.py` | 暫存目錄 + 獨立 SQLite + 合成 PNG；不碰正式 DB／圖片 |
+| `history_live_refresh_test.mjs` | 生成後歷史即時更新：合併規則、去重、分頁 cursor 不動、歷史庫視窗同步重繪、ingest payload 欄位契約 | `node devtools/history_live_refresh_test.mjs` | 從 `app.js` 抽區段於 `vm` 執行 + stub；無瀏覽器、無服務 |
+| `history_search_test.py` | 歷史庫關鍵字搜尋：檔名／Positive Prompt／補充描述命中、無結果、cursor 分頁與搜尋條件一致、`%` `_` `\\` 保持字面意義、空白關鍵字、長度上限 | `python devtools/history_search_test.py` | 暫存目錄 + 獨立 SQLite + 臨時 server（隨機 port）；不碰正式 DB／圖片 |
+| `history_search_ui_test.mjs` | 搜尋 UI 狀態隔離：搜尋結果不覆蓋 `S.hist`、搜尋／清除／載入更多流程、點擊卡片索引、即時更新不污染搜尋結果、失敗狀態 | `node devtools/history_search_ui_test.mjs` | 從 `app.js` 抽區段於 `vm` 執行 + stub；無瀏覽器、無服務 |
 
 ## 4. LoRA Migration／核心／Trigger Words 測試
 
@@ -64,6 +72,7 @@
 |---|---|---|---|
 | `lora_api_test.py` | `/api/loras`、`/api/lora-meta` 的名稱安全、metadata 解析與錯誤分類 | `python devtools/lora_api_test.py` | 自起 mock ComfyUI + 臨時 server（隨機 port）；不碰正式服務與模型 |
 | `test_output_dir_config.py` | 輸出資料夾設定 B1/B2/B3 與並行保存競態 | `python devtools/test_output_dir_config.py` | 模組隔載入 + 暫存目錄；不連服務、不讀正式輸出 |
+| `static_serving_test.py` | 靜態檔服務契約：gzip 壓縮、ETag／304、`Cache-Control`（文字 `no-store`、資產可快取）、`Vary` | `python devtools/static_serving_test.py` | 自起隔離 server（隨機 Port + 暫存 `LOCALAPPDATA`）；不碰正式 7860／使用者資料 |
 | `lora_mock_comfy.py` | **測試用 helper**：假 ComfyUI（`/models/loras`、`/prompt`、`/history` 等） | `python devtools/lora_mock_comfy.py --port 18188` | 只監聽 127.0.0.1；無 GPU；供 E2E 搭配 |
 | `lora_mock_civitai.py` | **測試用 helper**：假 Civitai 公開 API（`/api/v1/models`） | `python devtools/lora_mock_civitai.py --port 18189` | 只監聽 127.0.0.1；不下載、無 GPU；供 E2E 搭配 |
 
@@ -113,8 +122,22 @@
 | `phase11_tagname_test.mjs` | 已選標籤中文名稱一致性 | `node devtools/phase11_tagname_test.mjs` | **連正式 7860** + 獨立 profile；不生成 |
 | `tag_stats_test.js` | **頁面內測試**：統計/收藏/正規化/跨分頁，生成用 mock fetch | 在頁面 main world 載入後呼叫 `window.__tagStatsTests.unit()`（或由 `tag_stats_runner.mjs` 驅動） | 需頁面；結束會還原所有 key 與 `#pos`；無 GPU |
 | `cross_tab_sync_test.js` | **頁面內測試**：storage event 跨分頁同步、避免寫入迴圈 | 在頁面 main world 載入後呼叫 `window.__syncTests.unit()` 等 | 需頁面；結束還原 localStorage；無 GPU |
+| `history_search_e2e_test.mjs` | 歷史庫搜尋 UI 端對端：搜尋／Enter／清除／無結果提示／點擊開燈箱／一般與搜尋的「載入更多」／一屏不捲動 | `node devtools/history_search_e2e_test.mjs` | **自起隔離環境**：隨機 Port 的 server.py + 暫存 SQLite + 暫存輸出資料夾 + 合成 PNG + 獨立 headless Chrome profile；不碰正式 7860/8188、不碰使用者 Chrome、無 GPU |
 
 > `?v=N` 網址參數只是快取保險；`server.py` 對 `.html/.css/.js/.json` 送 `Cache-Control: no-store`，重新載入就會拿到最新檔案。
+
+## 12. Smart Character Swap 測試
+
+智慧換角（Smart Swap）的 planner 與 UI 分開測：planner 是純函式，UI 測試從 `app.js` 抽出 `SMART_SWAP_UI` 區段於 `vm` 執行。
+
+| 檔案 | 目的 | 執行命令 | 前置／隔離 |
+|---|---|---|---|
+| `smart_swap_core_test.mjs` | 換角 planner 純邏輯：替換／新增／保留／待確認分類、角色數量與身分錨點的安全閘門、套用視圖、個人 LoRA 觸發詞只做互斥替換（無衝突不得自動新增） | `node devtools/smart_swap_core_test.mjs` | 只需 Node；無瀏覽器、無服務、無 GPU |
+| `smart_swap_ui_test.mjs` | 智慧換角 UI：安全套用交易（準備→寫入→讀回驗證→失敗則回復）、讀取失敗必須在寫入前中止、回復後四個 key 都要讀回驗證、指紋以 planner 實際有效輸入為基準、白話版面與自動帶入角色名 | `node devtools/smart_swap_ui_test.mjs` | 從 `app.js` 抽區段 + stub DOM／localStorage（含讀取故障注入）；無瀏覽器、無服務 |
+| `tags_selection_api_test.mjs` | 真實 `tags.js` 的最小範圍選取 API：`selectionRaw`（可分辨讀取失敗與 key 不存在）／`replaceSelection`／`restoreSelectionRaw` 只動 `sel`、不碰其他偏好、寫入失敗不動記憶體 | `node devtools/tags_selection_api_test.mjs` | 載入真實 `tags.js` + stub DOM／storage；無瀏覽器、無服務 |
+| `tag_semantics_test.mjs` | 標籤語意基礎：canonical／alias 對應、同 slot 互斥、不同 slot 不互斥、未知詞回 unknown、來源權限（含 `sourcePolicy()` 回傳值不可修改）、不修改輸入、與 `TagCategories` 並存不改既有行為 | `node devtools/tag_semantics_test.mjs` | 純 `vm` 載入 `tag_semantics.js` + `tag_categories.js`；無瀏覽器、無服務 |
+
+> 這四支都不寫正式 localStorage、不連 7860／8188、不碰 GPU。實際「確認套用」的真實瀏覽器驗收請見 `reports/smart-character-swap-browser-acceptance-*.md`。
 
 ## 紀錄與產物
 

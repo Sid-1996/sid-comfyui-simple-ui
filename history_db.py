@@ -12,6 +12,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -791,6 +792,27 @@ def _fill_generation(conn, image_id, values, meta_source, raw_graph_json=None):
 
 # ── ingestion ────────────────────────────────────────────────────────────────
 
+# 生成尺寸的上限：超過這個值的尺寸不視為有效尺寸，避免把異常值寫進資料庫。
+MAX_DIMENSION = 65536
+
+
+def _dimension(value):
+    """尺寸只接受 1～MAX_DIMENSION 的整數；其他型別或非正值一律視為「沒有尺寸」。
+
+    回傳 None 代表不寫入；呼叫端不可把缺值當成 0 或猜一個尺寸。
+    NaN／±Infinity 也要視為「沒有尺寸」：int() 對它們會拋例外，
+    必須在轉換前先擋掉，否則整個 ingest 會被一個壞數值弄失敗。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    n = int(value)
+    if n != value or n <= 0 or n > MAX_DIMENSION:
+        return None
+    return n
+
+
 def _payload_values(payload):
     gen_id = str(payload.get("generation_id") or "").strip()
     if not gen_id:
@@ -812,9 +834,16 @@ def _payload_values(payload):
         "prompt_model_json": json.dumps(pmodel, ensure_ascii=False) if mp else None,
         "loras_json": json.dumps(loras, ensure_ascii=False) if lp else None, "loras_present": lp,
     }
-    for key in ("seed", "steps", "cfg", "width", "height", "batch_size"):
+    for key in ("seed", "steps", "cfg", "batch_size"):
         p, v = _presence(payload, key, "num")
         values[key] = v if p else None
+    # 尺寸：正式欄位是 width/height；w/h 只是舊版前端 payload 的相容別名。
+    # 兩者都沒有、或值不合法時一律當成沒有尺寸，不可寫入錯誤寬高。
+    for key, alias in (("width", "w"), ("height", "h")):
+        p, v = _presence(payload, key, "num")
+        if not p:
+            p, v = _presence(payload, alias, "num")
+        values[key] = _dimension(v) if p else None
     for key in ("ckpt", "sampler", "scheduler"):
         p, v = _presence(payload, key, "str")
         values[key] = v if p else None
@@ -900,10 +929,14 @@ def ingest(conn, payload):
             stat = _stat_fields(full)
             if existing:
                 image_id = existing["image_id"]
+                # 舊掃描列沒有尺寸：只在欄位仍是 NULL 時補上，不覆寫既有值
                 conn.execute(
-                    "UPDATE images SET file_size=?, mtime_ns=?, status=CASE WHEN status IN "
-                    "('missing','offline') THEN 'ok' ELSE status END WHERE image_id=?",
-                    (stat["file_size"], stat["mtime_ns"], image_id))
+                    "UPDATE images SET file_size=?, mtime_ns=?, "
+                    "width=COALESCE(width,?), height=COALESCE(height,?), "
+                    "status=CASE WHEN status IN ('missing','offline') THEN 'ok' ELSE status END "
+                    "WHERE image_id=?",
+                    (stat["file_size"], stat["mtime_ns"],
+                     values.get("width"), values.get("height"), image_id))
             else:
                 image_id = hashlib.sha256(
                     (key + "|" + str(now_ms()) + "|" + os.urandom(8).hex()).encode()).hexdigest()[:24]
@@ -1038,7 +1071,10 @@ def _row_item(row):
         "image_id": row["image_id"],
         "url": "/api/history/image/" + row["image_id"],
         "filename": row["filename"],
-        "w": row["width"], "h": row["height"],
+        # images 可能是舊掃描列（沒有尺寸）；此時用 generation 的寬高，
+        # 避免歷史卡顯示 ?×?、燈箱顯示 null×null。
+        "w": row["width"] if row["width"] is not None else row["gen_width"],
+        "h": row["height"] if row["height"] is not None else row["gen_height"],
         "seed": row["seed"],
         "at": row["created_at_ms"] if "created_at_ms" in row.keys() else row["created_at"],
         "indexed_at": row["indexed_at"],
@@ -1077,12 +1113,23 @@ _SELECT = """
   SELECT i.*, g.prompt, g.prompt_present, g.neg, g.neg_present, g.extra_raw, g.extra_present,
          g.sel_json, g.sel_present, g.loras_json, g.loras_present, g.meta_source,
          g.ckpt, g.steps, g.cfg, g.sampler, g.seed,
+         g.width AS gen_width, g.height AS gen_height,
          COALESCE(m.favorite,0) AS favorite,
          """ + _CREATED_MS_SQL + """ AS created_at_ms
   FROM images i
   LEFT JOIN generation g ON g.image_id=i.image_id
   LEFT JOIN user_meta m ON m.image_id=i.image_id
 """
+
+
+def _history_search_term(q):
+    """把查詢字串整理成搜尋用關鍵字：去頭尾空白、上限 200 字；空白等同不搜尋。"""
+    return str(q or "").strip()[:200]
+
+
+def _escape_like(text):
+    """把 LIKE 萬用字元轉義，讓關鍵字保持字面意義（配合 ESCAPE '\\'）。"""
+    return (text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
 
 
 def list_images(conn, limit=30, cursor=None, q="", favorite=None):
@@ -1101,9 +1148,10 @@ def list_images(conn, limit=30, cursor=None, q="", favorite=None):
         except Exception:
             pass
     if q:
-        where.append("(i.filename LIKE ? OR COALESCE(g.prompt,'') LIKE ? "
-                     "OR COALESCE(g.extra_raw,'') LIKE ?)")
-        like = "%" + str(q)[:200] + "%"
+        # 關鍵字是「字面」搜尋：% _ \ 不可當成 LIKE 萬用字元，否則搜尋 "50%" 會命中 "500"。
+        where.append("(i.filename LIKE ? ESCAPE '\\' OR COALESCE(g.prompt,'') LIKE ? ESCAPE '\\' "
+                     "OR COALESCE(g.extra_raw,'') LIKE ? ESCAPE '\\')")
+        like = "%" + _escape_like(_history_search_term(q)) + "%"
         args.extend([like, like, like])
     if favorite is True:
         where.append("COALESCE(m.favorite,0)=1")

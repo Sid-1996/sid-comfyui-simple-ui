@@ -15,8 +15,9 @@ function test(name, fn) {
 
 test("每個本機 LoRA 清單項目有獨立資源回收筒按鈕", () => {
   assert.match(app, /data-lora-act="recycle"/);
-  assert.match(app, /aria-label="刪除 \$\{esc\(x\.display\)\}"/);
+  assert.match(app, /aria-label="將 \$\{esc\(x\.display\)\} 移至資源回收筒"/);
   assert.match(app, /loraRecyclePending\.has\(x\.name\.toLowerCase\(\)\)/);
+  assert.match(app, />移至回收筒<\/span>/);
 });
 
 test("刪除前二次確認，明確說明可還原且不永久刪除", () => {
@@ -58,9 +59,10 @@ test("移除成功時清理 active、Civitai 請求與個人 LoRA 設定", () =>
   assert.match(fn, /delete civReqPending\[info\.name\]/);
 });
 
-test("按鈕有危險色、固定尺寸，不擠壓清單文字", () => {
+test("按鈕有危險色與可見文字，不擠壓清單文字", () => {
   assert.match(app, /class="btn btn-danger btn-sm lora-recycle"/);
-  assert.match(css, /\.lora-recycle \{ flex: none; width: 30px; padding: 0; \}/);
+  assert.match(css, /\.lora-recycle \{ flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; white-space: nowrap; \}/);
+  assert.match(css, /\.lora-pick-name \{[\s\S]*?text-overflow: ellipsis/);
 });
 
 test("後端 API 使用 Windows Shell FOF_ALLOWUNDO，不呼叫永久刪除", () => {

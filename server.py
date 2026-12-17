@@ -10,9 +10,11 @@
 
 import base64
 import ctypes
+import gzip
 import hashlib
 import http.server
 import importlib
+import ipaddress
 import json
 import mimetypes
 import os
@@ -27,9 +29,11 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 # ComfyUI embedded Python 的 ._pth 不會把腳本所在目錄放進 sys.path，
 # 因此明確加入本檔目錄，才能匯入同目錄的本地模組（不依賴 PYTHONPATH 或系統 Python）。
@@ -392,6 +396,35 @@ ASSETS = os.path.join(ROOT, "assets")
 # 只開放這幾種副檔名，避免把 .py / 金鑰檔當靜態內容送出去
 ALLOWED = {".html", ".css", ".js", ".png", ".webp", ".jpg", ".jpeg", ".svg", ".ico", ".woff2", ".json"}
 NO_STORE = {".html", ".css", ".js", ".json"}
+# 文字類靜態檔可用 gzip 傳輸；小檔壓縮反而變大，低於門檻就不壓
+COMPRESSIBLE = {".html", ".css", ".js", ".json", ".svg"}
+GZIP_MIN_BYTES = 1024
+
+
+def _accepts_gzip(header):
+    """解析 Accept-Encoding：gzip 或 * 的 q 值 > 0 才算接受；gzip;q=0 明確拒絕。"""
+    wildcard = None
+    for part in (header or "").split(","):
+        enc, _, params = part.strip().partition(";")
+        enc = enc.strip().lower()
+        if enc not in ("gzip", "*"):
+            continue
+        q = 1.0
+        params = params.strip().lower()
+        if params.startswith("q="):
+            try:
+                q = float(params[2:])
+            except ValueError:
+                q = 0.0
+        if enc == "gzip":
+            return q > 0
+        wildcard = q if wildcard is None else max(wildcard, q)
+    return bool(wildcard and wildcard > 0)
+
+
+def _etag_for(st):
+    """檔案 ETag：mtime（奈秒）+ 大小，檔案內容一變就一定不同。"""
+    return '"%x-%x"' % (st.st_mtime_ns, st.st_size)
 
 _start_lock = threading.Lock()
 
@@ -727,6 +760,27 @@ def _lora_bridge_lookup(name):
     return (obj, "") if isinstance(obj, dict) else (None, "BAD_JSON")
 
 
+def _lora_roots_lookup():
+    """向 live ComfyUI bridge 取當下註冊的 LoRA roots；只給後端安裝使用。"""
+    req = urllib.request.Request(COMFY + "/simpleui/lora-roots", headers={
+        "Accept": "application/json", "X-Sid-SimpleUI-Bridge": "1",
+        "User-Agent": "SidSimpleUIBridge/1"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=5) as response:
+            raw = response.read(128 * 1024)
+    except Exception:
+        return None, "UNREACHABLE"
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return None, "BAD_JSON"
+    roots = obj.get("roots") if isinstance(obj, dict) and obj.get("ok") is True else None
+    if not isinstance(roots, list):
+        return None, "BRIDGE_INVALID"
+    return roots, ""
+
+
 def _path_has_reparse_component(path):
     """拒絕路徑任一層是 symlink/junction/reparse point。"""
     absolute = os.path.abspath(path)
@@ -830,6 +884,14 @@ CIVITAI_API = os.environ.get("CIVITAI_API", "https://civitai.com/api/v1").rstrip
 CIVITAI_TIMEOUT = 15
 CIVITAI_PAGE_LIMIT = 20
 CHECKPOINT_SEARCH_PAGES = 3
+# 下載端點正式固定為 civitai.com；CIVITAI_DOWNLOAD_BASE 只供隔離測試指向本機 mock。
+CIVITAI_DOWNLOAD_BASE = os.environ.get(
+    "CIVITAI_DOWNLOAD_BASE", "https://civitai.com/api/download/models").rstrip("/")
+CIVITAI_DOWNLOAD_HOSTS = {
+    "civitai.com", "b2.civitai.com",
+    "civitai-delivery-worker-prod.5ac0637cfd0766c97916cefa3764fbdf.r2.cloudflarestorage.com",
+}
+DOWNLOAD_MAX_REDIRECTS = 5
 CIVITAI_SORTS = {
     "Highest Rated", "Most Downloaded", "Most Liked", "Most Discussed",
     "Most Collected", "Most Images", "Newest", "Oldest",
@@ -1171,6 +1233,12 @@ def _civitai_version_groups(trained):
     return groups, ""
 
 
+def _civitai_version_fingerprint(version_id, groups):
+    """下載與手動取得建議詞共用同一個 fingerprint 演算法。"""
+    src = json.dumps([version_id, groups], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
+
+
 def civitai_version_meta(version_id):
     """回 (info, code, retry)。info.groups 為 string[][]；空陣列是正常狀態。
 
@@ -1196,7 +1264,6 @@ def civitai_version_meta(version_id):
     if not isinstance(obj, dict):
         return None, "BAD_JSON", None
     groups, warning = _civitai_version_groups(obj.get("trainedWords"))
-    fp_src = json.dumps([version_id, groups], ensure_ascii=False, separators=(",", ":"))
     info = {
         "id": version_id,
         "modelId": _as_int(obj.get("modelId")),
@@ -1204,7 +1271,7 @@ def civitai_version_meta(version_id):
         "baseModel": str(obj.get("baseModel") or "")[:80],
         "baseModelType": str(obj.get("baseModelType") or "")[:40],
         "groups": groups,
-        "fingerprint": hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:16],
+        "fingerprint": _civitai_version_fingerprint(version_id, groups),
         "fetchedAt": int(time.time() * 1000),
         "warning": warning,
         "url": "https://civitai.com/models/%d?modelVersionId=%d" % (
@@ -1215,6 +1282,354 @@ def civitai_version_meta(version_id):
         if _civitai_gen.get(version_id) == gen:
             _cache_set(key, info, ttl=300)
     return info, "", None
+
+
+# ── LoRA 一鍵下載：後端重新驗證 metadata、live roots、檔案完整性後才安裝 ──
+# 入口只有整數 versionId；不接受前端給的 URL／本機路徑。
+# 已存 API Key 只用在下載第一跳的官方 Civitai host（見 _download_auth_headers）。
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
+_SUPERSCRIPT_DIGITS = {"\u00b9": "1", "\u00b2": "2", "\u00b3": "3"}
+_WINDOWS_BAD_CHARS = set('\\/:*?"<>|')
+
+
+class _DownloadError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+# 取消下載：start 請求在背景串流時，cancel 請求只設定旗標，由下載迴圈自己收尾。
+_dl_lock = threading.Lock()
+_dl_active = set()
+_dl_cancel = set()
+
+
+def _dl_begin(vid):
+    with _dl_lock:
+        _dl_active.add(vid)
+        _dl_cancel.discard(vid)
+
+
+def _dl_end(vid):
+    with _dl_lock:
+        _dl_active.discard(vid)
+        _dl_cancel.discard(vid)
+
+
+def _dl_cancelled(vid):
+    with _dl_lock:
+        return vid in _dl_cancel
+
+
+def _dl_request_cancel(vid):
+    with _dl_lock:
+        if vid not in _dl_active:
+            return False
+        _dl_cancel.add(vid)
+        return True
+
+
+def _log_download(version_id, outcome):
+    """下載結果診斷：只記版本 ID 與結果碼，不記路徑、檔名或內容。"""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        rec = json.dumps({"at": int(time.time() * 1000),
+                          "versionId": version_id, "outcome": str(outcome)[:40]})
+        with open(os.path.join(LOG_DIR, "lora_download.jsonl"), "a", encoding="utf-8") as f:
+            f.write(rec + "\n")
+    except OSError:
+        pass
+
+
+def _safe_lora_filename(raw):
+    """API 檔名先原始檢查再 NFC 正規化；任何路徑分隔符或 Windows 保留形式都拒絕。"""
+    if not isinstance(raw, str) or not raw or len(raw) > 200:
+        return None
+    if any(ch in _WINDOWS_BAD_CHARS for ch in raw):
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return None
+    if raw != raw.strip() or raw != raw.rstrip(" ."):
+        return None
+    name = unicodedata.normalize("NFC", raw)
+    if any(ch in _WINDOWS_BAD_CHARS for ch in name):
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        return None
+    if not name.lower().endswith(LORA_EXT):
+        return None
+    stem = name[:-len(LORA_EXT)]
+    if not stem or stem in (".", "..") or stem != stem.rstrip(" ."):
+        return None
+    reserved = stem.upper()
+    for sup, digit in _SUPERSCRIPT_DIGITS.items():
+        reserved = reserved.replace(sup, digit)
+    if reserved in _WINDOWS_RESERVED_NAMES:
+        return None
+    return name
+
+
+def civitai_download_meta(version_id):
+    """回 (info, code, retry)。info 同時含 primary 檔與該版本 trainedWords。"""
+    if not isinstance(version_id, int) or version_id <= 0 or version_id > 2147483647:
+        return None, "BAD_VERSION_ID", None
+    # 不用 _civitai_cache：匿名下載不能读到其他請求的快取結果。
+    obj, code, retry = _civitai_get("/model-versions/%d" % version_id)
+    if code == "HTTP_404":
+        return None, "MODEL_NOT_FOUND", None
+    if code:
+        return None, code, retry
+    if not isinstance(obj, dict) or not isinstance(obj.get("files"), list):
+        return None, "METADATA_INVALID", None
+    primary = [f for f in obj["files"] if isinstance(f, dict) and f.get("primary") is True]
+    if len(primary) != 1:
+        return None, "METADATA_AMBIGUOUS", None
+    f = primary[0]
+    name = _safe_lora_filename(f.get("name"))
+    if not name:
+        return None, "FILENAME_INVALID", None
+    size_kb = f.get("sizeKB")
+    if isinstance(size_kb, bool) or not isinstance(size_kb, (int, float)):
+        return None, "METADATA_INVALID", None
+    try:
+        expected = int(Decimal(str(size_kb)) * 1024)
+    except (InvalidOperation, ValueError, OverflowError):
+        return None, "METADATA_INVALID", None
+    if expected <= 0:
+        return None, "METADATA_INVALID", None
+    hashes = f.get("hashes") if isinstance(f.get("hashes"), dict) else {}
+    sha = str(hashes.get("SHA256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return None, "NO_SHA256", None
+    file_id = _as_int(f.get("id"))
+    if file_id <= 0:
+        return None, "METADATA_INVALID", None
+    url = "%s/%d?fileId=%d" % (CIVITAI_DOWNLOAD_BASE, version_id, file_id)
+    api_url = str(f.get("downloadUrl") or "")
+    if api_url:
+        left, right = urllib.parse.urlsplit(api_url), urllib.parse.urlsplit(url)
+        api_file = urllib.parse.parse_qs(left.query).get("fileId") or []
+        if left.path.rstrip("/") != right.path.rstrip("/") or (
+                api_file and api_file[0] != str(file_id)):
+            return None, "METADATA_MISMATCH", None
+    groups, warning = _civitai_version_groups(obj.get("trainedWords"))
+    return {
+        "versionId": version_id, "fileId": file_id, "name": name, "size": expected,
+        "sha256": sha, "url": url, "groups": groups,
+        "fingerprint": _civitai_version_fingerprint(version_id, groups),
+        "fetchedAt": int(time.time() * 1000), "warning": warning,
+    }, "", None
+
+
+def _download_url_ok(url):
+    """逐跳驗證 download/redirect host；正式 environment 只信任官方 host allowlist。"""
+    try:
+        p = urllib.parse.urlsplit(url)
+        if p.username is not None or p.password is not None or not p.hostname:
+            return False
+        if any(ord(ch) < 33 for ch in url):
+            return False
+        host = p.hostname.lower()
+        base = urllib.parse.urlsplit(CIVITAI_DOWNLOAD_BASE)
+        test_host = (base.hostname or "").lower()
+        if host == test_host:
+            if p.scheme != base.scheme or p.port != base.port:
+                return False
+            if base.scheme != "https" and host != "127.0.0.1" and host != "localhost":
+                return False
+        else:
+            if host not in CIVITAI_DOWNLOAD_HOSTS or p.scheme != "https":
+                return False
+            if p.port not in (None, 443):
+                return False
+            try:
+                ipaddress.ip_address(host)
+                return False
+            except ValueError:
+                pass
+        segs = [s for s in p.path.split("/") if s]
+        if any(s in (".", "..") for s in segs):
+            return False
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+class _DownloadRedirect(urllib.request.HTTPRedirectHandler):
+    """只跟 allowlist 內的跳轉，而且不把任何原本的 header 帶到 CDN。"""
+
+    def __init__(self, seen):
+        self.seen = set(seen)
+        self.count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.count += 1
+        if self.count > DOWNLOAD_MAX_REDIRECTS:
+            raise _DownloadError("TOO_MANY_REDIRECTS")
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not _download_url_ok(target):
+            raise _DownloadError("UNSAFE_REDIRECT")
+        if target in self.seen:
+            raise _DownloadError("TOO_MANY_REDIRECTS")
+        self.seen.add(target)
+        return urllib.request.Request(target, headers={
+            "Accept": "application/octet-stream",
+            "User-Agent": "SidSimpleUI/1.0 (local; model download)"})
+
+
+def _root_has_model(root, name):
+    key = unicodedata.normalize("NFC", name).lower()
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if unicodedata.normalize("NFC", entry.name).lower() == key:
+                    return True
+    except OSError:
+        return True  # 無法確認就當作有同名檔，fail closed
+    return False
+
+
+def _prepare_lora_install(roots, name, size):
+    """回 (root, dest, code)。只用 bridge 給的 roots，不建立目錄、不猜路徑。"""
+    if not isinstance(roots, list) or not roots:
+        return None, None, "NO_WRITABLE_LORA_DIR"
+    usable = []
+    for raw in roots:
+        if not isinstance(raw, str) or not raw or "\0" in raw or not os.path.isabs(raw):
+            continue
+        norm = os.path.normpath(raw)
+        if ".." in norm.split(os.sep):
+            continue
+        try:
+            if not os.path.isdir(norm) or not os.access(norm, os.W_OK):
+                continue
+            if not stat.S_ISDIR(os.lstat(norm).st_mode):
+                continue
+            if _path_has_reparse_component(norm):
+                continue
+        except OSError:
+            continue
+        usable.append(os.path.abspath(norm))
+    if not usable:
+        return None, None, "NO_WRITABLE_LORA_DIR"
+    for root in usable:
+        if _root_has_model(root, name):
+            return None, None, "NAME_CONFLICT"
+    root = usable[0]
+    dest = os.path.join(root, name)
+    if len(dest) > 259:
+        return None, None, "FILENAME_INVALID"
+    try:
+        root_real = os.path.normcase(os.path.realpath(root))
+        dest_real = os.path.normcase(os.path.realpath(dest))
+        if dest_real == root_real or os.path.commonpath([root_real, dest_real]) != root_real:
+            return None, None, "LORA_PATH_ESCAPE"
+    except (OSError, ValueError):
+        return None, None, "LORA_PATH_INVALID"
+    return root, dest, ""
+
+
+def _download_auth_headers(url):
+    """第一跳才帶 Bearer：僅限官方 HTTPS Civitai host，CDN 與本機 mock 一律不帶。
+
+    金鑰讀不到時維持匿名下載（公開模型仍可成功）。明文只存活在本次請求的區域變數，
+    不寫日誌；redirect 由 _DownloadRedirect 重新建立請求，不會帶到 CDN。
+    """
+    try:
+        p = urllib.parse.urlsplit(url)
+        if p.scheme.lower() != "https" or p.username is not None or p.password is not None:
+            return {}
+        if (p.hostname or "").lower() not in _CIVITAI_AUTH_HOSTS or p.port not in (None, 443):
+            return {}
+    except ValueError:
+        return {}
+    try:
+        key = read_api_key()
+    except KeyStoreError:
+        return {}
+    return {"Authorization": "Bearer " + key}
+
+
+def _download_and_install(meta, roots, root, dest):
+    """串流到專屬 .part，驗證大小與 SHA256 後才 rename；失敗只清自己那一份 .part。"""
+    vid = meta["versionId"]
+    if not _download_url_ok(meta["url"]):
+        raise _DownloadError("UNSAFE_REDIRECT")
+    expected = meta["size"]
+    cap = min(int(expected * 1.05) + 1, expected + 64 * 1024 * 1024)
+    opener = urllib.request.build_opener(_DownloadRedirect([meta["url"]]))
+    headers = {
+        "Accept": "application/octet-stream",
+        "User-Agent": "SidSimpleUI/1.0 (local; model download)"}
+    headers.update(_download_auth_headers(meta["url"]))
+    req = urllib.request.Request(meta["url"], headers=headers)
+    part = None
+    try:
+        _dl_begin(vid)
+        with opener.open(req, timeout=30) as response:
+            ctype = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype == "text/html":
+                raise _DownloadError("BAD_CONTENT_TYPE")
+            declared = response.headers.get("Content-Length")
+            if declared:
+                try:
+                    d = Decimal(declared)
+                    exp = Decimal(expected)
+                    if abs(d - exp) > max(Decimal(1024), exp * Decimal("0.001")):
+                        raise _DownloadError("SIZE_MISMATCH")
+                except InvalidOperation:
+                    pass
+            part = os.path.join(root, "." + meta["name"] + "." + uuid.uuid4().hex + ".part")
+            digest = hashlib.sha256()
+            total = 0
+            with open(part, "xb") as out:
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    if _dl_cancelled(vid):
+                        raise _DownloadError("CANCELLED")
+                    total += len(chunk)
+                    if total > cap:
+                        raise _DownloadError("SIZE_MISMATCH")
+                    digest.update(chunk)
+                    out.write(chunk)
+        if declared:
+            try:
+                if total != int(declared):
+                    raise _DownloadError("DOWNLOAD_FAILED")  # 宣告長度與實收不符：連線中斷
+            except (ValueError, TypeError):
+                raise _DownloadError("DOWNLOAD_FAILED")
+        if abs(total - expected) > max(64, int(expected * 0.001)):
+            raise _DownloadError("SIZE_MISMATCH")
+        if digest.hexdigest().lower() != meta["sha256"]:
+            raise _DownloadError("SHA_MISMATCH")
+        # 安裝前再確認一次：所有有效 root 都不能出現同名檔，避免遮蔽或覆蓋。
+        for candidate in roots:
+            if isinstance(candidate, str) and os.path.isabs(candidate) and \
+                    os.path.isdir(candidate) and _root_has_model(candidate, meta["name"]):
+                raise _DownloadError("NAME_CONFLICT")
+        if os.path.lexists(dest):
+            raise _DownloadError("NAME_CONFLICT")
+        os.rename(part, dest)  # Windows 目的檔存在時會拋 FileExistsError，不用 os.replace()
+        part = None
+    except _DownloadError:
+        raise
+    except urllib.error.HTTPError as exc:
+        raise _DownloadError("HTTP_%d" % exc.code)
+    except Exception:
+        raise _DownloadError("DOWNLOAD_FAILED")
+    finally:
+        _dl_end(vid)
+        if part:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
 
 
 def civitai_search(query, sort="Highest Rated", period="AllTime", nsfw=False, cursor=""):
@@ -2215,6 +2630,10 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json(405, {"error": "use POST"})
         if self.path == "/start-comfy":
             return self._json(405, {"error": "use POST"})
+        if self.path == "/api/civitai/download/start":
+            return self._json(405, {"error": "use POST"})
+        if self.path == "/api/civitai/download/cancel":
+            return self._json(405, {"error": "use POST"})
         pg = self.path.split("?", 1)[0]
         if pg == "/api/history" or pg.startswith("/api/history/"):
             return self._history_route_get(pg)
@@ -2258,6 +2677,10 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._civitai_key_test()
         if self.path == "/api/civitai/key/remove":
             return self._civitai_key_remove()
+        if self.path == "/api/civitai/download/start":
+            return self._civitai_download_start()
+        if self.path == "/api/civitai/download/cancel":
+            return self._civitai_download_cancel()
         if self.path == "/api/lora-recycle":
             return self._lora_recycle()
         pg = self.path.split("?", 1)[0]
@@ -2463,6 +2886,115 @@ class H(http.server.BaseHTTPRequestHandler):
             status, body = self._civitai_error(code, retry)
             return self._json(status, body)
         return self._json(200, {"ok": True, "version": info})
+
+    # ── 探索卡片一鍵下載：只收 versionId，妥善後才回作者建議詞 ────
+    @staticmethod
+    def _download_error(code, retry=None):
+        plain = {
+            "KEY_REQUIRED": "這個版本需要登入或授權才能下載（已設定 API Key 時，可能是該金鑰沒有此版本的權限）。請在 Civitai 網頁手動下載，或確認金鑰權限後再試。",
+            "NO_PERMISSION": "這個版本沒有開放直接下載（可能是付費或 Private）。請在 Civitai 網頁確認權限後手動下載。",
+            "MODEL_NOT_FOUND": "找不到這個 Civitai 版本，請回到探索結果重新搜尋。",
+            "METADATA_AMBIGUOUS": "這個版本有多個主要檔，無法安全判斷要下載哪一個，已停止。",
+            "METADATA_INVALID": "這個版本的檔案資訊不完整，無法安全下載，已停止。",
+            "METADATA_MISMATCH": "這個版本的檔案資訊彼此不一致，已停止下載。",
+            "FILENAME_INVALID": "檔案名稱不安全或不支援，已停止下載。",
+            "NO_SHA256": "這個版本沒有提供 SHA256 檢查碼，無法確認檔案完整，已停止下載。",
+            "NAME_CONFLICT": "LoRA 資料夾已有同名模型，為避免覆蓋已停止下載。",
+            "NO_WRITABLE_LORA_DIR": "找不到可寫入的 ComfyUI LoRA 資料夾。請確認 ComfyUI 已啟動且 LoRA 目錄可寫，再試一次。",
+            "LORA_BRIDGE_UNAVAILABLE": "無法取得 ComfyUI 正在使用的 LoRA 資料夾。請確認 bridge 已安裝並重新啟動 ComfyUI，模型沒有安裝。",
+            "UNSAFE_REDIRECT": "下載被導向到不受信任的網站，已基於安全政策停止，沒有安裝任何檔案。",
+            "TOO_MANY_REDIRECTS": "下載重新導向次數過多，已停止，沒有安裝任何檔案。",
+            "BAD_CONTENT_TYPE": "下載到的不是模型檔案，已停止，沒有安裝任何檔案。",
+            "SIZE_MISMATCH": "下載檔案大小與 Civitai 提供的資訊不符，已停止，沒有安裝任何檔案。",
+            "SHA_MISMATCH": "下載檔案的 SHA256 不符，已停止，沒有安裝任何檔案。",
+            "DOWNLOAD_FAILED": "下載中斷，暫存檔已清除，原來的模型沒有被動到。請稍後再試一次。",
+            "CANCELLED": "已取消下載，暫存檔已清除，沒有安裝任何模型。",
+        }
+        if code in plain:
+            status = 503 if code in ("LORA_BRIDGE_UNAVAILABLE", "NO_WRITABLE_LORA_DIR") else 409
+            if code in ("UNSAFE_REDIRECT", "TOO_MANY_REDIRECTS", "BAD_CONTENT_TYPE",
+                        "SIZE_MISMATCH", "SHA_MISMATCH", "DOWNLOAD_FAILED"):
+                status = 502
+            if code in ("KEY_REQUIRED", "NO_PERMISSION"):
+                status = 403
+            if code == "MODEL_NOT_FOUND":
+                status = 404
+            return status, {"ok": False, "code": code, "error": plain[code]}
+        if code == "HTTP_401":
+            return 403, {"ok": False, "code": "KEY_REQUIRED", "error": plain["KEY_REQUIRED"]}
+        if code == "HTTP_403":
+            return 403, {"ok": False, "code": "NO_PERMISSION", "error": plain["NO_PERMISSION"]}
+        if code == "HTTP_404":
+            return 404, {"ok": False, "code": "MODEL_NOT_FOUND", "error": plain["MODEL_NOT_FOUND"]}
+        if code == "HTTP_429":
+            body = {"ok": False, "code": "CIVITAI_RATE_LIMITED",
+                    "error": "Civitai 要求放慢下載，請等一下再按一次下載。"}
+            if retry:
+                body["retryAfter"] = str(retry)[:40]
+            return 429, body
+        if isinstance(code, str) and code.startswith("HTTP_5"):
+            return 502, {"ok": False, "code": "CIVITAI_SERVER_ERROR",
+                         "error": "Civitai 暫時無法回應下載，請稍後再試一次。"}
+        if code in ("UNREACHABLE", "TIMEOUT"):
+            return 503, {"ok": False, "code": "CIVITAI_OFFLINE",
+                         "error": "連不到 Civitai 或下載來源，請確認網路後再試一次。"}
+        return 502, {"ok": False, "code": "DOWNLOAD_FAILED", "error": plain["DOWNLOAD_FAILED"]}
+
+    def _civitai_download_start(self):
+        if not self._key_guard():
+            return self._key_forbidden()
+        data, err = self._key_body()
+        if err:
+            return self._json(*err)
+        raw = str(data.get("versionId") or "")
+        if not re.fullmatch(r"\d{1,10}", raw):
+            return self._json(400, {"ok": False, "code": "BAD_VERSION_ID",
+                                    "error": "請從探索結果重新按下載，版本 ID 不正確。"})
+        version_id = int(raw)
+        meta, code, retry = civitai_download_meta(version_id)
+        if code:
+            status, body = self._download_error(code, retry)
+            return self._download_reply(version_id, status, body)
+        roots, code = _lora_roots_lookup()
+        if code:
+            status, body = self._download_error("LORA_BRIDGE_UNAVAILABLE")
+            return self._download_reply(version_id, status, body)
+        root, dest, code = _prepare_lora_install(roots, meta["name"], meta["size"])
+        if code:
+            status, body = self._download_error(code)
+            return self._download_reply(version_id, status, body)
+        try:
+            _download_and_install(meta, roots, root, dest)
+        except _DownloadError as exc:
+            status, body = self._download_error(exc.code)
+            return self._download_reply(version_id, status, body)
+        return self._download_reply(version_id, 200, {
+            "ok": True,
+            "file": {"name": meta["name"], "size": meta["size"]},
+            "author": {
+                "versionId": meta["versionId"], "groups": meta["groups"],
+                "fetchedAt": meta["fetchedAt"], "fingerprint": meta["fingerprint"],
+                "warning": meta["warning"],
+            },
+        })
+
+    def _download_reply(self, version_id, status, body):
+        _log_download(version_id, body.get("code") or ("OK" if status == 200 else "HTTP_%d" % status))
+        return self._json(status, body)
+
+    def _civitai_download_cancel(self):
+        if not self._key_guard():
+            return self._key_forbidden()
+        data, err = self._key_body()
+        if err:
+            return self._json(*err)
+        raw = str(data.get("versionId") or "")
+        if not re.fullmatch(r"\d{1,10}", raw):
+            return self._json(400, {"ok": False, "code": "BAD_VERSION_ID",
+                                    "error": "版本 ID 不正確。"})
+        hit = _dl_request_cancel(int(raw))
+        return self._json(200, {"ok": True, "cancelled": hit,
+                                "message": "已要求停止下載。" if hit else "沒有進行中的下載。"})
 
     # ── Civitai Personal API Key 管理（全部只在本機同源）──────────
     def _key_guard(self):
@@ -3032,13 +3564,30 @@ class H(http.server.BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
 
         try:
+            st = os.stat(full)
             with open(full, "rb") as f:
                 body = f.read()
         except OSError:
             return self._json(404, {"error": "not found"})
 
         cache = "no-store" if ext in NO_STORE else "public, max-age=3600"
-        self._send(200, body, ctype, {"Cache-Control": cache})
+        headers = {"Cache-Control": cache, "ETag": _etag_for(st)}
+        if ext in COMPRESSIBLE:
+            headers["Vary"] = "Accept-Encoding"
+        # 條件式請求：內容沒變就回 304，不重送 body
+        if self.headers.get("If-None-Match") == headers["ETag"]:
+            self.send_response(304)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            return
+        if ext in COMPRESSIBLE and len(body) >= GZIP_MIN_BYTES and _accepts_gzip(
+                self.headers.get("Accept-Encoding")):
+            packed = gzip.compress(body, 6)
+            if len(packed) < len(body):
+                body = packed
+                headers["Content-Encoding"] = "gzip"
+        self._send(200, body, ctype, headers)
 
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):

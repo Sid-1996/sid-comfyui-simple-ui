@@ -12,7 +12,7 @@ const a = src.indexOf("/* ==== CIVITAI_CORE_START");
 const b = src.indexOf("/* ==== CIVITAI_CORE_END");
 assert.ok(a >= 0 && b > a, "找不到 CIVITAI_CORE 標記");
 const C = new Function(src.slice(a, b) + `
-return { CV_LEVELS, cvText, cvClassify, cvBestVersionInfo, cvBestVersion, cvImageSafety, cvSortItems, cvStatusKey, cvVersionUrl };`)();
+return { CV_LEVELS, cvText, cvClassify, cvBestVersionInfo, cvBestVersion, cvImageSafety, cvSortItems, cvFilterItems, cvStatusKey, cvVersionUrl };`)();
 
 let passed = 0;
 function test(name, fn) {
@@ -204,6 +204,21 @@ test("18 cvImageSafety：成熟／未知／模型層級 nsfw 在關閉時都受�
 test("19 cvImageSafety：null 與缺少 publicSafe 的圖片不公開", () => {
   assert.equal(C.cvImageSafety(null, null, false), false);
   assert.equal(C.cvImageSafety({ mature: false, unknown: false }, null, false), false);
+});
+test("20 cvFilterItems：只隱藏最佳版本為不建議；未知保守保留、不改原陣列", () => {
+  const items = [
+    { id: "bad", versions: [{ baseModel: "Pony", baseModelType: "Standard" }] },
+    { id: "unknown", versions: [{ baseModel: "", baseModelType: "Standard" }] },
+    { id: "exact", versions: [{ baseModel: "Illustrious", baseModelType: "Standard" }] },
+    { id: "mixed", versions: [{ baseModel: "Pony", baseModelType: "Standard" },
+                              { baseModel: "Illustrious", baseModelType: "Standard" }] }
+  ];
+  assert.deepEqual(C.cvFilterItems(items, false, "Illustrious").map(x => x.id),
+    ["bad", "unknown", "exact", "mixed"]);
+  assert.deepEqual(C.cvFilterItems(items, true, "Illustrious").map(x => x.id),
+    ["unknown", "exact", "mixed"]);
+  assert.deepEqual(items.map(x => x.id), ["bad", "unknown", "exact", "mixed"], "原陣列被改動");
+  assert.deepEqual(C.cvFilterItems(null, true, "Illustrious"), []);
 });
 
 console.log(passed + " tests passed" + (process.exitCode ? "（有失敗）" : ""));

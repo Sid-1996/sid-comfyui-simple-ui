@@ -115,7 +115,8 @@ test("7 生成前提醒非阻塞且不改 Prompt", () => {
 
 test("8 後端路由：匿名版本 metadata，限制與快取", () => {
   assert.match(srv, /if self\.path\.split\("\?", 1\)\[0\] == "\/api\/civitai\/version"/);
-  const fn = between(srv, "def civitai_version_meta", "def civitai_search");
+  // 只檢查 civitai_version_meta 本體；後方的下載區塊有自己的金鑰規則，不屬這個匿名契約
+  const fn = between(srv, "def civitai_version_meta", "# ── LoRA 一鍵下載");
   assert.match(fn, /_civitai_get\("\/model-versions\/%d" % version_id\)/);
   assert.doesNotMatch(fn, /auth=True|read_api_key|Authorization/);
   assert.match(fn, /_cache_get|_cache_set/);

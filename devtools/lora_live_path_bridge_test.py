@@ -86,6 +86,7 @@ def main():
 
         check("custom node 不新增可見 Workflow 節點", module.NODE_CLASS_MAPPINGS == {})
         check("已註冊 loopback path API", "/simpleui/lora-path" in routes.registered)
+        check("已註冊 loopback roots API", "/simpleui/lora-roots" in routes.registered)
         check("接受一般 safetensors 相對名稱",
               module._safe_lora_name("Miku.safetensors") == "Miku.safetensors")
         for invalid in ("../evil.safetensors", "C:/evil.safetensors",
@@ -128,6 +129,18 @@ def main():
         allowed = asyncio.run(module._lora_path_route(Request()))
         check("loopback 來源可取得 bridge JSON", allowed["status"] == 200 and
               allowed["body"].get("candidate_count") == 2, allowed)
+
+        roots_expected = list(roots)
+        roots = asyncio.run(module._lora_roots_route(Request()))
+        check("roots 回傳 live folder_paths 註冊順序", roots["status"] == 200 and
+              roots["body"].get("roots") == roots_expected, roots)
+        Request.remote = "192.168.1.10"
+        denied_roots = asyncio.run(module._lora_roots_route(Request()))
+        check("roots API 只給 loopback", denied_roots["status"] == 403, denied_roots)
+        Request.remote = "127.0.0.1"
+        fake.get_folder_paths = lambda folder: "not-a-list"
+        bad_roots = asyncio.run(module._lora_roots_route(Request()))
+        check("roots 格式異常明確失敗", bad_roots["body"].get("ok") is False, bad_roots)
 
     print("\n結果：%d PASS" % PASSED)
 
