@@ -29,7 +29,7 @@ jobs:
           node --check smart_swap_core.js
       - name: Python syntax check
         run: |
-          python -m py_compile server.py history_db.py comfy_lora_paths.py ui_panel.pyw
+          python -m py_compile server.py history_db.py comfy_lora_paths.py ui_panel.pyw devtools/doctor.py
       # 純資料／核心邏輯測試：無瀏覽器、無服務、無 GPU（見 devtools/README.md）
       - name: Node unit tests
         run: |
@@ -51,6 +51,9 @@ jobs:
           node devtools/history_search_ui_test.mjs
           node devtools/history_pending_ui_test.mjs
           node devtools/tags_selection_api_test.mjs
+      # 唯讀自我檢查：--no-network 不連任何服務；文件一致性不通過就讓 CI 失敗
+      - name: Environment self-check (read-only)
+        run: python devtools/doctor.py --no-network
 
   windows-python-tests:
     runs-on: windows-latest

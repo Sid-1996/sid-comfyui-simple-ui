@@ -41,6 +41,7 @@ Sid-simple-ui 是 ComfyUI 的**外部極簡前端**，不是 ComfyUI 本身，�
 - 已安裝並可自行啟動的 ComfyUI（任何安裝方式都可以，不限 Windows portable 版）
 - 基本服務（含 `server.py`）只用 Python 標準庫，**不需 `pip install` 任何第三方套件**
 - 前端使用原生 HTML / CSS / JavaScript，**不需要 Node.js、npm 或 Build System**
+- 本專案主要在 **Windows** 上驗收。其他平台的靜態頁與代理原理上可用，但 LoRA 路徑重建、API Key 加密與「開啟圖片資料夾」是 Windows 專用；細節見 [`docs/agent-quickstart.md`](docs/agent-quickstart.md) 的「平台支援」一節
 
 ## 安裝與啟動
 
@@ -268,10 +269,28 @@ python server.py
 2. 刪除本 Repo 的資料夾即可。
 3. **不要刪除你的 ComfyUI、模型、輸出圖片或其他資料**；它們不在本 Repo 內。
 
+## 給 AI agent 與新開發者
+
+如果你要讓 AI agent 或新來的開發者接手這個專案，請先讀 [`docs/agent-quickstart.md`](docs/agent-quickstart.md)。那份文件是一條端到端的上手路徑：前置條件與檢查清單、取得程式碼與啟動步驟、第一次成功的判定條件、常見失敗的白話排查、檔案地圖速查、資料契約與資料存放位置、測試與開發流程，以及修改這個前端時的紅線。
+
+動手前建議先跑一次唯讀的環境自我檢查：
+
+```powershell
+python devtools/doctor.py
+```
+
+`devtools/doctor.py` 不會啟動或停止任何服務、不會修改任何檔案或設定、不會安裝任何東西，只會逐項回報「正常／需要注意／不影響」：Python 版本、ComfyUI 是否已連線、7860 埠號是否被占用、資料目錄是否可寫、瀏覽器端 localStorage 的注意事項等。可用 `--comfy-url` 與 `--ui-port` 覆寫檢查位址。
+
+程式碼修改規範請看 [`AGENTS.md`](AGENTS.md)。
+
+---
+
 ## 授權與致謝
 
 授權：Fair AI Public License 1.0-SD（詳見 `LICENSE`）。
 
+> 若你要 fork 或改作本專案再散布：必須附上這份授權文字與對應的原始碼、保留原作者署名，且**不得**把授權改得更嚴格。細節見 [`docs/agent-quickstart.md`](docs/agent-quickstart.md) 第 7.4 節與 [`LICENSE`](LICENSE) 全文。
+
 致謝：ComfyUI、NovelAI-tag-generator（標籤格式參考）。
 
-> 如果你是 AI Coding Agent，需要修改這個專案的程式碼，請另外閱讀 [`AGENTS.md`](AGENTS.md)。一般使用者不需要閱讀該文件。
+> 如果你是 AI Coding Agent 或新來的開發者：先讀 [`docs/agent-quickstart.md`](docs/agent-quickstart.md)（端到端上手路徑，含唯讀自我檢查腳本 `devtools/doctor.py`），再讀 [`AGENTS.md`](AGENTS.md)（修改程式碼的規範）。一般使用者不需要閱讀這兩份文件。

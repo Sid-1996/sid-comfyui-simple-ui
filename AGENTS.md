@@ -4,6 +4,28 @@
 >
 > **本文件以目前工作區程式碼為準。** 文件的 HEAD、Git 數量、測試數字都是歷史快照；開始任務時先重新查 Git 與 CodeGraph。
 
+## 0. 先讀這裡
+
+如果你（或你的 agent）第一次接觸這個專案，**先讀 [`docs/agent-quickstart.md`](docs/agent-quickstart.md)**：
+
+- 這個專案是什麼、與 ComfyUI 的關係（外部單頁前端，使用者自備 ComfyUI、模型與顯卡）
+- 前置條件與檢查清單、取得程式碼與啟動步驟（`python server.py` → <http://127.0.0.1:7860>）
+- 第一次成功的判定條件、常見失敗的白話排查
+- 檔案地圖速查、資料契約與資料存放位置（瀏覽器 `ui.*` 鍵、伺服器端資料夾）
+- 測試與開發流程（隔離 profile、mock 服務）、修改前端時的紅線
+
+開始任務前先跑一次唯讀的環境自我檢查：
+
+```powershell
+python devtools/doctor.py
+```
+
+`devtools/doctor.py` 不會啟動或停止任何服務、不會修改任何檔案或設定、不會安裝任何東西，也不會碰 ComfyUI；它只回報「正常／需要注意／不影響」，可加 `--comfy-url` / `--ui-port` 覆寫檢查位址。
+
+兩份文件的分工：**quickstart 負責「把它架起來」，本文件（AGENTS.md）負責「改得對」**。兩者都只描述現行程式碼的行為；文件與程式不一致時以程式碼為準。
+
+---
+
 ## 1. 專案定位與產品目標
 
 Sid-simple-ui 是 ComfyUI 的**外部極簡生圖前端**：使用者自己安裝並啟動 ComfyUI，本專案只提供一個單頁介面，讓使用者點標籤、按一顆生成鍵就得到圖片。
@@ -263,9 +285,11 @@ node --check prompt_core.js
 node --check lora_migration.js
 python -m py_compile server.py
 python -m py_compile comfy_lora_paths.py
+python -m py_compile devtools/doctor.py
 ```
 
 - 測試工具、前置條件與隔離方式見 [`devtools/README.md`](devtools/README.md)；**不要**假設所有測試都需要正式 7860 與 8188。
+- `python devtools/doctor.py` 是唯讀環境自我檢查；其中「文件一致性」檢查會比對 `docs/agent-quickstart.md` 提到的檔名與 `server.py` 的環境變數，**對不上就回非零**（CI 會擋）。改了檔名或環境變數，記得一起改 quickstart。
 - 依修改範圍執行實際測試，不要只依賴語法檢查。
 - UI 修改應盡可能透過瀏覽器操作驗證（載入、按鈕、Console 錯誤、版面不捲動）。
 - 需要隔離驗證時，使用獨立 Clone、Mock 服務與獨立 Port；不要連接正式服務。
