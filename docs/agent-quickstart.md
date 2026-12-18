@@ -39,8 +39,8 @@
 | 2 | Python 3.10 以上 | `python --version` | 升級 Python；或用 Windows 啟動器 `py server.py` |
 | 3 | 使用者已安裝 ComfyUI | 使用者自己的安裝 | 請使用者依 ComfyUI 官方文件自行安裝；**不要**代裝 |
 | 4 | ComfyUI 已啟動且在本機 | 開 <http://127.0.0.1:8188>，或跑 `python devtools/doctor.py` | 先請使用者啟動 ComfyUI；本專案不會自動猜位置（除非使用者自己設定 `COMFY_LAUNCH_CMD`） |
-| 5 | ComfyUI 有 Checkpoint | 右欄下拉有模型；或 doctor 的「ComfyUI 連線」段 | 把 `.safetensors` 放進 ComfyUI 的 `models/checkpoints` 再重啟 ComfyUI |
-| 6 | 需要 LoRA 時才要 | doctor 會列出可用 LoRA 數量 | 把 LoRA 放進 ComfyUI 的 `models/loras` |
+| 5 | ComfyUI 有 Checkpoint（單一檔案 `.safetensors`） | 右欄下拉有模型；或 doctor 的「ComfyUI 連線」段 | 把模型放進 ComfyUI 安裝目錄下的 `models\checkpoints` 再重啟 ComfyUI；見第 2.2 節 |
+| 6 | 需要 LoRA 時才要 | doctor 會列出可用 LoRA 數量 | 把 LoRA 放進 ComfyUI 安裝目錄下的 `models\loras`；見第 2.2 節 |
 | 7 | 7860 埠號可用 | doctor 的「Sid-simple-ui 埠號」段 | 被占用就設定 `SIMPLE_UI_PORT`（見第 3 節） |
 | 8 | 資料目錄可寫 | doctor 的「資料目錄」段 | 檢查 `%LOCALAPPDATA%` 權限；多半不需要手動處理 |
 
@@ -104,9 +104,29 @@
 | Civitai 個人 API Key | 金鑰用 Windows DPAPI 加密，非 Windows 上 `server.py` 會直接回「只能在 Windows 上使用本機金鑰保護」 |
 | 「開啟圖片資料夾」 | 呼叫 Windows 專用的 `os.startfile`，其他平台會失敗（回 500 `OPEN_FAILED`） |
 | LoRA 路徑重建（`comfy_lora_paths.py`） | 是 Windows 唯讀實作；其他平台無法重建 LoRA 根目錄，LoRA 清單與「下載並安裝」會不可用 |
-| `ui_control.ps1` / `ui_panel.pyw` / `ui_panel.ps1` | PowerShell 與 tkinter 桌面控制台，作者本機專用，其他平台不需要 |
+| `ui_control.ps1` / `ui_panel.pyw` / `ui_panel.ps1` | PowerShell 與 tkinter 桌面控制台，開發者電腦專用，其他平台不需要 |
 
 > 其他平台的話：先照第 3 節把 `server.py` 跑起來，再用 `python devtools/doctor.py` 確認 ComfyUI 連線與埠號；把 LoRA 相關功能當成沒有即可。
+
+### 2.2 支援的模型與模型資料夾
+
+**支援什麼 Checkpoint**：
+
+- 支援**單一檔案的 Checkpoint**（`.safetensors`，模型與 CLIP 在同一個檔案裡），例如 SD 1.5／Illustrious 系列。右欄清單直接來自 ComfyUI 的 `CheckpointLoaderSimple` 節點（`app.js` 讀 `/object_info/CheckpointLoaderSimple` 的 `ckpt_name`），生成流程也用同一個節點載入。
+- **不支援**需要另外組裝的架構：例如 Flux（`diffusion_models` 的本體 + 額外的 CLIP／T5／VAE），要用到別的節點而不是 `CheckpointLoaderSimple`，這個介面的固定流程讀不到。
+- **症狀**：右欄下拉是空的、或看不到你那個模型 → 先確認是不是放錯資料夾（下一段），再確認是不是上面那種不支援的架構。
+- LoRA 不受同樣限制：清單直接來自 ComfyUI 原生的 LoRA 清單，ComfyUI 認得的 LoRA 都會列出；但架構不符的 LoRA 要到生成時才會報錯。
+
+**模型放在哪裡**（相對 ComfyUI 安裝目錄）：
+
+| 類型 | 預設資料夾 |
+|---|---|
+| Checkpoint | `ComfyUI\models\checkpoints` |
+| LoRA | `ComfyUI\models\loras` |
+
+- ComfyUI 另外也會把「輸出資料夾」底下的 `checkpoints`、`loras` 一起算進搜尋路徑。
+- 放完模型要**重啟 ComfyUI**（或等 ComfyUI 重新掃描），右欄清單才會出現新模型。
+- **清單是空的時候，先去看上面這兩個資料夾**，再回頭確認架構是否被支援。
 
 ---
 
@@ -119,7 +139,7 @@ git clone https://github.com/Sid-1996/sid-comfyui-simple-ui.git
 cd sid-comfyui-simple-ui
 ```
 
-或直接下載 ZIP 再解壓縮。**不需要** `pip install` 任何東西：後端只用 Python 標準庫，前端沒有套件、沒有 build step。
+公開倉庫網址：<https://github.com/Sid-1996/sid-comfyui-simple-ui>。**放在任意資料夾都可以**（上面只是範例）。或直接下載 ZIP 再解壓縮。**不需要** `pip install` 任何東西：後端只用 Python 標準庫，前端沒有套件、沒有 build step。
 
 ### 3.2 啟動
 
@@ -149,19 +169,17 @@ python server.py
 
 以上變數集中在 `server.py` 開頭定義。文件有沒有漏列，`python devtools/doctor.py` 的「文件一致性」檢查會幫你抓。
 
-PowerShell 範例：
+PowerShell 範例：（設定與指令之間用分號；也可以拆成兩行分別執行）
 
 ```powershell
-$env:COMFY_URL = "http://127.0.0.1:8189"
-$env:SIMPLE_UI_PORT = "7861"
-python server.py
+$env:COMFY_URL = "http://127.0.0.1:8189"; $env:SIMPLE_UI_PORT = "7861"; python server.py
 ```
 
-CMD 範例：
+CMD 範例：（命令提示字元；`set` 用引號包住整個 `名稱=值`，避免值帶到尾端空白）
 
 ```cmd
-set COMFY_URL=http://127.0.0.1:8189
-set SIMPLE_UI_PORT=7861
+set "COMFY_URL=http://127.0.0.1:8189"
+set "SIMPLE_UI_PORT=7861"
 python server.py
 ```
 
@@ -192,6 +210,7 @@ doctor.py 是**唯讀**腳本：不會啟動或停止任何服務、不會修改
 ```bash
 python devtools/doctor.py --comfy-url http://127.0.0.1:8189 --ui-port 7861
 python devtools/doctor.py --json
+python devtools/doctor.py --no-network   # 不對外連線，只做本機檔案、埠號與文件檢查
 ```
 
 ---
@@ -275,7 +294,9 @@ python devtools/doctor.py --json
 | `r18.json` | 成人標籤資料 |
 | `assets/` | 介面圖片與 icon |
 | `gen_assets.py` | 一次性產生介面素材的工具 |
-| `ui_control.ps1` / `ui_panel.pyw` / `ui_panel.ps1` | 作者本機的輔助控制台，**含環境專屬路徑**；公開使用者不需要，也請勿當成公開部署的必要條件 |
+| `ui_panel.pyw` | 桌面控制台視窗（pythonw + tkinter，沒有命令視窗）：按鈕啟動／關閉／重新啟動生圖介面，按 X 只關視窗。內含開發者電腦的專屬路徑，**一般使用者不需要執行** |
+| `ui_panel.ps1` | 同一個控制台的舊版 WinForms 實作（保留備用）。內含開發者電腦的專屬路徑，一般使用者不需要 |
+| `ui_control.ps1` | 控制台核心動作（`-Action start`／`stop`／`restart`／`status`，輸出 JSON），供上面兩個視窗呼叫；停止時比對完整路徑避免誤關別的 `server.py`。路徑寫死成開發者電腦的位置，公開使用者不可直接使用 |
 | `.github/workflows/ci.yml` | CI：JS/Python 語法檢查與純資料測試（ubuntu + windows） |
 
 JavaScript 載入順序（改動前先看相依關係）：
@@ -354,6 +375,8 @@ dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.
 ## 8. 測試與開發流程
 
 ### 8.1 語法檢查（每次改完必跑）
+
+> 下列指令在 PowerShell、CMD、Git Bash 都能逐行直接貼上執行（沒有 shell 專屬語法）。
 
 ```bash
 node --check app.js

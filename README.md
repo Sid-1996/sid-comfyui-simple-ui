@@ -47,7 +47,14 @@ Sid-simple-ui 是 ComfyUI 的**外部極簡前端**，不是 ComfyUI 本身，�
 
 以下假設你已經自己安裝並啟動 ComfyUI，且它監聽 `http://127.0.0.1:8188`（ComfyUI 預設值）。這種情況不需要設定任何環境變數。
 
-1. 下載或 Clone 本 Repo 到任意資料夾，例如 `C:\sid-comfyui-simple-ui`。
+1. 取得程式碼。公開倉庫：<https://github.com/Sid-1996/sid-comfyui-simple-ui>。**放在任意資料夾都可以**（例如 `C:\sid-comfyui-simple-ui`）；有 Git 的話直接複製下面這行，PowerShell 與 CMD 通用：
+
+   ```powershell
+   git clone https://github.com/Sid-1996/sid-comfyui-simple-ui.git C:\sid-comfyui-simple-ui
+   cd C:\sid-comfyui-simple-ui
+   ```
+
+   沒有 Git 也可以在 GitHub 頁面按 Code → Download ZIP，解壓縮後就是同一份程式碼。
 
 2. 確認 Python 可以使用：
 
@@ -77,7 +84,7 @@ Sid-simple-ui 是 ComfyUI 的**外部極簡前端**，不是 ComfyUI 本身，�
 
 5. 開啟瀏覽器：<http://127.0.0.1:7860>
 
-6. 看到頁面後，在右欄選擇你已安裝的 Checkpoint、點幾個左邊的標籤，再按「生成」。
+6. 看到頁面後，在右欄選擇你已安裝的 Checkpoint、點幾個左邊的標籤，再按「生成」。**右欄清單是空的，先看下方「模型要放在哪裡」**（多半是模型沒放對資料夾）。
 
 停止服務時，在該終端機按 `Ctrl + C`，或直接關閉該終端機視窗。
 
@@ -87,17 +94,16 @@ Sid-simple-ui 是 ComfyUI 的**外部極簡前端**，不是 ComfyUI 本身，�
 
 Sid-simple-ui 預設向本機 `http://127.0.0.1:8188` 連線。如果你的 ComfyUI 在不同 Port（例如 `8189`），啟動前設定 `COMFY_URL`：
 
-**PowerShell**
+**PowerShell**（設定與指令之間用分號；也可以拆成兩行分別執行）
 
 ```powershell
-$env:COMFY_URL = "http://127.0.0.1:8189"
-python server.py
+$env:COMFY_URL = "http://127.0.0.1:8189"; python server.py
 ```
 
-**CMD**
+**CMD（命令提示字元）**
 
 ```cmd
-set COMFY_URL=http://127.0.0.1:8189
+set "COMFY_URL=http://127.0.0.1:8189"
 python server.py
 ```
 
@@ -166,7 +172,28 @@ python server.py
 - 選 0 個 LoRA 時流程與原本完全相同；選 1 個或多個時，會依你設定的順序與權重依序串接，觸發詞則進入提示詞。
 - 本 Repo 沒有附任何 Checkpoint 或 LoRA，你必須自行安裝符合 ComfyUI 的模型。
 
+### 支援哪一種 Checkpoint
+
+- **支援**：單一檔案的 Checkpoint（`.safetensors`，模型與 CLIP 在同一個檔案裡），例如 SD 1.5／Illustrious 系列。右欄清單直接來自 ComfyUI 的 `CheckpointLoaderSimple` 節點，生成流程也用同一個節點載入。
+- **不支援**：需要另外組裝的模型架構。例如 Flux（`diffusion_models` 的本體 + 額外的 CLIP／T5／VAE），那要用到別的節點而不是 `CheckpointLoaderSimple`，這個介面的固定流程讀不到。
+- **症狀**：右欄下拉是空的、或清單裡看不到你那個模型 → 先確認是不是放錯資料夾（見下一段），再確認是不是上面那種不支援的架構。
+- LoRA 不受同樣限制：LoRA 清單直接來自 ComfyUI 原生的 LoRA 清單，ComfyUI 認得的 LoRA 都會列出；但架構不符的 LoRA 要到生成時才會報錯。
+
+### 模型要放在哪裡
+
+| 類型 | 預設資料夾（相對 ComfyUI 安裝目錄） |
+|---|---|
+| Checkpoint | `ComfyUI\models\checkpoints` |
+| LoRA | `ComfyUI\models\loras` |
+
+- ComfyUI 另外也會把「輸出資料夾」底下的 `checkpoints`、`loras` 一起算進搜尋路徑。
+- 放完模型要**重啟 ComfyUI**（或等 ComfyUI 重新掃描），右欄清單才會出現新模型。
+- **清單是空的時候，先去看上面這兩個資料夾**，再回頭確認架構是否被支援。
+
+---
+
 ## 環境變數及進階設定
+
 
 環境變數都要在啟動 `server.py` **之前**設定，重啟服務後才會生效。
 
@@ -177,9 +204,13 @@ python server.py
 | `SIMPLE_UI_PORT` | `7860` | 本頁面的 Port（不是 ComfyUI 的 Port） | 7860 被佔用時 |
 | `COMFY_LAUNCH_CMD` | 未設定 | 由本介面代為啟動 ComfyUI 的指令 | 想使用自動啟動時 |
 | `SIMPLE_UI_LOG_DIR` | 見下方 | 診斷日誌目錄 | 想改日誌位置時 |
+| `SIMPLE_UI_HISTORY_DB` | 見下方 | 歷史資料庫（SQLite）路徑 | 想改歷史資料庫位置時 |
+| `SIMPLE_UI_HISTORY_BACKUP_DIR` | 見下方 | 歷史資料庫備份目錄 | 想改備份位置時 |
 | `WD14_PY` / `WD14_WORKER` | 未設定 | EVA02 反推的 Python 與 Worker | 自行架設 WD14 時 |
 | `WD14_VIT_PY` / `WD14_VIT_WORKER` | 未設定 | ViT v3 反推的 Python 與 Worker | 自行架設 WD14 ViT 時 |
 | `WD14_TMP` | 見下方 | 反推暫存圖目錄 | 想改暫存位置時 |
+
+另有僅供隔離測試用的 `CIVITAI_API` 與 `CIVITAI_DOWNLOAD_BASE`（把 Civitai 指向本機 mock），一般使用者**不要設定**；完整清單見 [`docs/agent-quickstart.md`](docs/agent-quickstart.md) 第 3.3 節。
 
 ### `COMFY_OUTPUT_DIR` 與圖片保存
 
@@ -191,18 +222,20 @@ python server.py
 - 為避免刪錯圖，刪除前會比較 ComfyUI 回傳的圖片內容與本機檔案；內容不一致時不會刪除，也不會移除歷史紀錄。
 - **圖片本身由 ComfyUI 輸出到這個資料夾**，本 Repo 不保存任何生成圖片。
 
+**PowerShell**（設定與指令之間用分號；也可以拆成兩行分別執行）
+
 ```powershell
-$env:COMFY_OUTPUT_DIR = "C:\Users\YourName\ComfyUI\output"
-python server.py
+$env:COMFY_OUTPUT_DIR = "C:\Users\YourName\ComfyUI\output"; python server.py
 ```
 
 ### `SIMPLE_UI_PORT`
 
 預設 `7860`。若已被其他程式佔用：
 
+**PowerShell**（設定與指令之間用分號；也可以拆成兩行分別執行）
+
 ```powershell
-$env:SIMPLE_UI_PORT = "7861"
-python server.py
+$env:SIMPLE_UI_PORT = "7861"; python server.py
 ```
 
 然後開啟 <http://127.0.0.1:7861>。
@@ -213,9 +246,10 @@ python server.py
 - 只有明確設定時，當 ComfyUI 尚未連線、而介面需要代為啟動時，才會執行你指定的指令。你可以在生圖流程或狀態列觸發啟動；執行內容完全來自該設定。
 - 指令寫成一個字串，含空白的路徑請用引號包住，例如：
 
+  **PowerShell**（設定與指令之間用分號；也可以拆成兩行分別執行）
+
   ```powershell
-  $env:COMFY_LAUNCH_CMD = '"C:\Path\To\Python\python.exe" "C:\Path\To\ComfyUI\main.py"'
-  python server.py
+  $env:COMFY_LAUNCH_CMD = '"C:\Path\To\Python\python.exe" "C:\Path\To\ComfyUI\main.py"'; python server.py
   ```
 
 - 若同時設定 `COMFY_OUTPUT_DIR`，且指令中沒有 `--output-directory`，啟動時會自動附加該參數。
@@ -240,7 +274,22 @@ python server.py
 - 目前尚無公開的 WD14 安裝指引；一般使用者不需要設定任何 `WD14_*` 變數，直接忽略此功能即可。
 - `WD14_TMP` 未設定時，暫存圖放在本機使用者資料目錄下，不會放在 Repo 或 ComfyUI 輸出目錄；背景清理只會刪除本程式產生且過期的暫存檔。
 
+## 根目錄的控制台腳本（作者本機用，一般使用者不需要）
+
+這三支只影響作者自己那台電腦的啟動流程，**公開使用者不需要執行它們**；一般情況直接跑 `python server.py` 就好。
+
+| 腳本 | 做什麼 | 一般使用者要執行嗎 |
+|---|---|---|
+| `ui_panel.pyw` | 桌面控制台視窗（`pythonw` + tkinter，沒有命令視窗）：用按鈕啟動／關閉／重新啟動生圖介面；按 X 只關視窗，不會停止服務 | **不用**。內含開發者電腦的專屬路徑（Python、`ui_control.ps1`），直接執行會找不到檔案 |
+| `ui_panel.ps1` | 同一個控制台的舊版 WinForms 實作，保留作備用 | **不用**。同樣內含開發者電腦的專屬路徑 |
+| `ui_control.ps1` | 控制台的核心動作（`-Action start`／`stop`／`restart`／`status`，輸出 JSON），供上面兩個視窗呼叫；停止時比對完整路徑，避免誤關別的 `server.py` | **不用**。路徑寫死成開發者電腦上的 ComfyUI 與本專案位置 |
+
+> 想停掉重複的 7860 服務，一般使用者直接在自己開的那個終端機按 `Ctrl + C` 即可。
+
+---
+
 ## 常見問題與故障排除
+
 
 | 狀況 | 可能原因與處理 |
 |---|---|
@@ -250,7 +299,8 @@ python server.py
 | 顯示尚未設定啟動指令 | 這是正常的：本介面不會猜你的 ComfyUI 安裝位置，也不會在未設定時自動啟動。請先自行啟動 ComfyUI；若要讓介面代啟動，請設定 `COMFY_LAUNCH_CMD`。 |
 | 啟動時出現 `COMFY_URL 設定錯誤` | 檢查是否寫成 LAN IP、少了 Port、或含額外路徑。 |
 | 可以按生成，但不能刪圖 / 開資料夾 | 尚未設定輸出資料夾；請點右欄輸出設定的「設定資料夾」，貼上 ComfyUI 輸出資料夾路徑。設定後立即生效，不必重啟。 |
-| LoRA 清單是空的 | 請確認 LoRA 已依 ComfyUI 的方式安裝，且 ComfyUI 正在運行。 |
+| Checkpoint 清單是空的 | 模型沒放對資料夾，或架構不被支援。把 `.safetensors` 放進 ComfyUI 安裝目錄下的 `models\checkpoints` 並重啟 ComfyUI；仍看不到就是該架構（例如 Flux）不在支援範圍。 |
+| LoRA 清單是空的 | 請確認 LoRA 已依 ComfyUI 的方式安裝（預設放在 ComfyUI 安裝目錄下的 `models\loras`），且 ComfyUI 正在運行。 |
 | Civitai 搜尋顯示連不上或請稍後再試 | 檢查網路連線；此功能需要對外連線，但不影響基本生圖。 |
 | 反推標籤顯示尚未安裝 | 公開 Repo 不含 WD14 資源；基本生圖不受影響，可忽略此功能。 |
 
@@ -279,7 +329,7 @@ python server.py
 python devtools/doctor.py
 ```
 
-`devtools/doctor.py` 不會啟動或停止任何服務、不會修改任何檔案或設定、不會安裝任何東西，只會逐項回報「正常／需要注意／不影響」：Python 版本、ComfyUI 是否已連線、7860 埠號是否被占用、資料目錄是否可寫、瀏覽器端 localStorage 的注意事項等。可用 `--comfy-url` 與 `--ui-port` 覆寫檢查位址。
+`devtools/doctor.py` 不會啟動或停止任何服務、不會修改任何檔案或設定、不會安裝任何東西，只會逐項回報「正常／需要注意／不影響」：Python 版本、ComfyUI 是否已連線、7860 埠號是否被占用、資料目錄是否可寫、瀏覽器端 localStorage 的注意事項等。可用 `--comfy-url` 與 `--ui-port` 覆寫檢查位址；`--no-network` 會跳過對 ComfyUI 的連線檢查，`--json` 方便程式解析。
 
 程式碼修改規範請看 [`AGENTS.md`](AGENTS.md)。
 
