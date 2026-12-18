@@ -243,7 +243,13 @@ test("17 caCommit 只呼叫一次 Tags.restore", () => {
 test("18 history operations separate positive apply and confirmed saved-state restore", () => {
   assert.match(appSrc, /function reuseTextPrompt\(it\)/);
   assert.match(appSrc, /function buildReusePlan\(it\)/);
-  assert.match(appSrc, /function commitReuse\(plan\)/);
+  // commitReuse 的簽章是 (plan, st)：第一個參數是待套用的計畫，
+  // 第二個參數 st 是使用者確認過的還原狀態（LoRA／extra 的處置）。
+  // 舊斷言只認 commitReuse(plan)，簽章擴充成兩參數後就會失敗——
+  // 這裡要更新成新簽章，而不是放寬成「有 commitReuse 就算過」。
+  assert.match(appSrc, /function commitReuse\(plan,\s*st\)/);
+  // 呼叫端必須把已確認的狀態一併傳進來，否則 commitReuse 會退回 reuseStateOf(plan)
+  assert.match(appSrc, /commitReuse\(RU\.plan,\s*RU\.state\)/);
   assert.match(appSrc, /data-reuse="confirm"/);
   assert.match(appSrc, /function hasPositiveSnapshot\(item\)/);
   assert.match(appSrc, /將這張歷史圖片的正向標籤與補充描述套用到目前提示詞；目前 Negative、LoRA 與生成設定不會改變。/);

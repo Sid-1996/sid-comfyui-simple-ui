@@ -3814,6 +3814,14 @@ class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def main():
+    # stdout／stderr 被導向檔案或管線時（不是 console），Windows 的 Python 會改用
+    # 系統 ANSI 編碼（cp1252），啟動訊息裡的中文會觸發 UnicodeEncodeError 而讓
+    # server 直接 exit 1。這裡固定成 UTF-8 只是避免誤退，不改變任何服務行為。
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     if _COMFY_ERROR:
         print("COMFY_URL 設定錯誤：" + _COMFY_ERROR, file=sys.stderr)
         print("正確範例：COMFY_URL=http://127.0.0.1:8189 python server.py", file=sys.stderr)

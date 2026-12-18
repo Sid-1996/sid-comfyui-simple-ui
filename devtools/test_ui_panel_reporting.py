@@ -12,6 +12,14 @@ import subprocess
 import sys
 import webbrowser
 
+# Windows CI runner 的 stdout 預設是 cp1252，印中文會 UnicodeEncodeError 而讓
+# 測試整個崩掉；這裡把 stdout／stderr 固定成 UTF-8（唯讀設定，不影響產品行為）。
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("ui_panel_mod", os.path.join(ROOT, "ui_panel.pyw"))
 panel = importlib.util.module_from_spec(spec)

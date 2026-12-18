@@ -16,6 +16,14 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Windows CI runner 的 stdout 預設是 cp1252，失敗訊息含中文時會 UnicodeEncodeError；
+# 固定成 UTF-8（唯讀設定，不影響產品行為）。
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 
 def _free_port():
     with socket.socket() as s:
@@ -33,10 +41,19 @@ class StaticServingTest(unittest.TestCase):
         env["APPDATA"] = cls.tmp.name
         cls.port = _free_port()
         env["SIMPLE_UI_PORT"] = str(cls.port)
+        # 子行程的 stdout 會被導向檔案（不是 console），Windows 下 Python 會退回
+        # 系統 ANSI 編碼（cp1252），server.py 啟動時印中文會 UnicodeEncodeError 而
+        # 直接 exit 1。明確指定 UTF-8，讓這個測試不依賴 runner 的當地編碼。
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        # server.py 的 stderr 收進暫存檔：啟動失敗時要能看到真正的錯誤原因，
+        # 而不是只有一句「提早結束」。
+        cls.log_path = os.path.join(cls.tmp.name, "server-stderr.log")
+        cls.log_file = open(cls.log_path, "wb")
         cls.proc = subprocess.Popen(
             [sys.executable, os.path.join(ROOT, "server.py")],
             cwd=ROOT, env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=cls.log_file)
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
@@ -44,9 +61,18 @@ class StaticServingTest(unittest.TestCase):
                     return
             except OSError:
                 if cls.proc.poll() is not None:
-                    raise RuntimeError("server.py 提早結束（exit %s）" % cls.proc.returncode)
+                    raise RuntimeError("server.py 提早結束（exit %s）\n%s" % (
+                        cls.proc.returncode, cls._read_log()))
                 time.sleep(0.1)
         raise RuntimeError("server.py 未在時限內啟動")
+
+    @classmethod
+    def _read_log(cls):
+        try:
+            with open(cls.log_path, "r", encoding="utf-8", errors="replace") as fh:
+                return fh.read().strip() or "（server.py 沒有輸出任何 stderr）"
+        except OSError:
+            return "（讀不到 server.py 的 stderr 暫存檔）"
 
     @classmethod
     def tearDownClass(cls):
@@ -56,6 +82,10 @@ class StaticServingTest(unittest.TestCase):
         except subprocess.TimeoutExpired:
             cls.proc.kill()
             cls.proc.wait(15)
+        try:
+            cls.log_file.close()
+        except Exception:
+            pass
         cls.tmp.cleanup()
 
     def _get(self, path, headers=None):

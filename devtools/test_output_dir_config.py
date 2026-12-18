@@ -15,6 +15,14 @@ import threading
 import types
 from pathlib import Path
 
+# Windows CI runner 的 stdout 預設是 cp1252，印中文會 UnicodeEncodeError 而讓
+# 測試整個崩掉；這裡把 stdout／stderr 固定成 UTF-8（唯讀設定，不影響產品行為）。
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 SERVER = str(Path(__file__).resolve().parent.parent / "server.py")
 _counter = 0
 _pass = 0

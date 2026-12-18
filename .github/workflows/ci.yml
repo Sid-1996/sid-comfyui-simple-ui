@@ -9,6 +9,11 @@ on:
 jobs:
   syntax-and-node-tests:
     runs-on: ubuntu-latest
+    # 兩個工作都把 Python 的輸出固定成 UTF-8：Windows runner 的預設是 cp1252，
+    # 測試腳本只要印中文就會 UnicodeEncodeError 而整個工作失敗。
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,6 +62,9 @@ jobs:
 
   windows-python-tests:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -78,3 +86,6 @@ jobs:
           python devtools/lora_personal_key_test.py
           python devtools/lora_download_test.py
           python devtools/static_serving_test.py
+      # 唯讀自我檢查：--no-network 不連任何服務；文件一致性不通過就讓 CI 失敗
+      - name: Environment self-check (read-only)
+        run: python devtools/doctor.py --no-network

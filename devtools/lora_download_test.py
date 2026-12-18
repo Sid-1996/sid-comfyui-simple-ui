@@ -20,6 +20,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Windows CI runner 的 stdout 預設是 cp1252，印中文會 UnicodeEncodeError 而讓
+# 測試整個崩掉；這裡把 stdout／stderr 固定成 UTF-8（唯讀設定，不影響產品行為）。
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import server  # noqa: E402
