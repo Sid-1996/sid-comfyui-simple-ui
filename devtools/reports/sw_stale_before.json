@@ -1,0 +1,50 @@
+{
+  "steps": [
+    {
+      "step": "A_剛產生預覽",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": false,
+        "applyDisabled": false,
+        "planBtnPresent": true
+      }
+    },
+    {
+      "step": "B_純重畫_Tags.refresh",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": true,
+        "applyDisabled": true,
+        "planBtnPresent": true
+      }
+    },
+    {
+      "step": "C_再產生預覽",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": false,
+        "applyDisabled": false,
+        "planBtnPresent": true
+      }
+    },
+    {
+      "step": "D_再純重畫",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": true,
+        "applyDisabled": true,
+        "planBtnPresent": true
+      }
+    },
+    {
+      "step": "E_真改_pos",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": true,
+        "applyDisabled": true,
+        "planBtnPresent": true
+      }
+    }
+  ],
+  "lora": "Amora.safetensors"
+}

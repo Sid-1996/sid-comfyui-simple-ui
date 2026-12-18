@@ -1,3 +1,4 @@
+
 /* ============================================================
    app.js — 互動與生成邏輯
    ・ComfyUI 狀態 / 一鍵啟動
@@ -14,7 +15,10 @@
 
   const DEFAULTS = {
     size: "1024x1024", n: 1, quality: true, neg: DEFAULT_NEG,
-    steps: 25, cfg: 6, ckpt: "", seed: -1
+    steps: 25, cfg: 6, ckpt: "", seed: -1,
+    // LoRA 觸發詞放在提示詞的位置："front" = 緊接品質詞（預設），"end" = 排在最後。
+    // 存進既有的 ui.settings；舊資料沒有這個欄位時視為 "front"。
+    loraTriggerPos: "front"
   };
 
   function loadJSON(k, d) {
@@ -386,7 +390,8 @@
     const negEl = $("neg") || {};
     const model = window.PromptComposer.derivePromptModel({
       sel: Array.isArray(selected) ? selected : window.Tags.snapshot(), extra: posEl.value || "", loras: S.loras,
-      qualityTags: S.settings.quality === true, negativeRaw: negEl.value == null ? "" : negEl.value
+      qualityTags: S.settings.quality === true, negativeRaw: negEl.value == null ? "" : negEl.value,
+      loraTriggerPos: S.settings.loraTriggerPos === "end" ? "end" : "front"
     }, { Dict: window.Dict });
     return { model, result: window.PromptComposer.compose(model, { defaultNegative: DEFAULT_NEG }) };
   }
@@ -412,6 +417,7 @@
       negativeEntries: composed.result.negativeEntries,
       effectiveNegative: composed.result.effectiveNegative,
       negativeParse: composed.result.negativeParse,
+      conflicts: composed.result.conflicts || [],
       extraRaw: posEl.value || "",
       ckpt: $("ckpt") ? $("ckpt").value : "",
       w: S.settings.size.split("x").map(Number)[0],
@@ -638,6 +644,69 @@
     return loraUnaddedSuggestions(item).length;
   }
 
+  // 作者建議的「逐詞」清單：每個詞帶來源（模型檔／Civitai）、群組位置與是否已在我的觸發詞裡。
+  // 只讀既有 authorSuggestions 與 triggers，不改動任何資料。
+  function loraAuthorWordRows(item) {
+    const a = loraParseAuthor(item && item.authorSuggestions);
+    const mine = new Set(loraCleanTriggerList(item && item.triggers).map(loraNorm));
+    const rows = [], seen = new Set();
+    [["local", a.local.groups], ["civitai", a.civitai.groups]].forEach(pair => {
+      const src = pair[0], groups = pair[1];
+      groups.forEach((group, gi) => {
+        (Array.isArray(group) ? group : []).forEach(raw => {
+          const t = String(raw == null ? "" : raw).trim();
+          const k = loraNorm(t);
+          if (!k || seen.has(k)) return;
+          seen.add(k);
+          rows.push({ word: t, key: k, src: src, gi: gi, added: mine.has(k) });
+        });
+      });
+    });
+    return rows;
+  }
+
+  // 群組識別碼：沿用既有 adoptionRecords.sourceGroupId 的格式（g_ + 8 碼 hex），不另創格式
+  function loraGroupId(words) {
+    const s = (Array.isArray(words) ? words : []).map(w => loraNorm(w)).join("|");
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16761191); }
+    return "g_" + (h >>> 0).toString(16).padStart(8, "0");
+  }
+
+  // 產生一筆 adoption record：欄位沿用第一階段既有格式（adoptionId／source／sourceGroupId／…）
+  function loraAdoptionRecord(item, src, gi, word, via) {
+    const it = item || {};
+    const a = loraParseAuthor(it.authorSuggestions);
+    const groups = src === "civitai" ? a.civitai.groups : a.local.groups;
+    const g = Array.isArray(groups[gi]) ? groups[gi] : [];
+    const id = (typeof crypto !== "undefined" && crypto && typeof crypto.randomUUID === "function")
+      ? crypto.randomUUID()
+      : "00000000-0000-4000-8000-000000000000".replace(/0/g, () => Math.floor(Math.random() * 16).toString(16));
+    const source = src === "civitai"
+      ? { kind: "author-civitai", versionId: a.civitai.versionId, localFingerprint: null, sourceFingerprint: a.civitai.fingerprint }
+      : { kind: "author-local", versionId: null, localFingerprint: loraFingerprint(a.local.groups, null), sourceFingerprint: null };
+    return {
+      adoptionId: id,
+      source: source,
+      sourceGroupId: loraGroupId(g),
+      word: String(word == null ? "" : word).slice(0, 200),
+      wordKey: loraNorm(word),
+      adoptedAt: Date.now(),
+      via: via || "word"
+    };
+  }
+
+  // 個人觸發詞的來源標籤：有 adoption 紀錄＝來自作者建議，否則視為自己輸入
+  function loraTriggerSourceLabel(item, word) {
+    const key = loraNorm(word);
+    const rows = Array.isArray(item && item.adoptionRecords) ? item.adoptionRecords : [];
+    const rec = rows.find(r => r && r.wordKey === key);
+    const kind = rec && rec.source ? rec.source.kind : "";
+    if (kind === "author-civitai") return "作者建議（Civitai）";
+    if (kind === "author-local") return "作者建議（模型檔）";
+    return "我的";
+  }
+
   // 非阻塞提醒的狀態判斷（純函式，供 devtools 驗證）。
   // unaddedCount 可省略；省略時由(item 的)作者建議與個人詞即時計算，
   // 避免呼叫端誤把「建議總數」當成「尚未加入數量」。
@@ -819,6 +888,10 @@
       base.authorSuggestions = loraParseAuthor(p.authorSuggestions, base.authorSuggestions);
     }
     if (p.noTriggerNeeded != null) base.noTriggerNeeded = !!p.noTriggerNeeded;
+    if (p.adoptionRecords != null) {
+      // 只接受通過既有格式檢查的紀錄；壞紀錄不寫進資料，寧可少記也不污染存檔
+      base.adoptionRecords = (Array.isArray(p.adoptionRecords) ? p.adoptionRecords : []).filter(loraAdoptionRecordOk);
+    }
     if (i >= 0) list[i] = base; else list.push(base);
     return list;
   }
@@ -909,6 +982,71 @@
     return loraApplyToWorkflow(nodes, o.loras);
   }
   /* ==== LORA_CORE_END ==== */
+
+  /* ==== LORA_PERSIST_CORE_START ====
+     作者建議觸發詞的持久化規則：純函式，不碰 DOM／localStorage／網路。
+     devtools/lora_author_persistence_test.mjs 直接擷取這一段做無瀏覽器測試。 */
+
+  // 連結 Civitai 版本：先只換 versionId，原本的建議詞保留到新的真的抓到為止。
+  // 抓取失敗時舊建議詞仍在（資料不因貼錯版本而消失）。
+  function loraLinkCivState(prevCiv, newVersionId) {
+    const prev = loraParseAuthor({ civitai: prevCiv || {} }).civitai;
+    const id = Number(newVersionId);
+    const versionId = Number.isFinite(id) && id > 0 && id <= 2147483647 ? Math.floor(id) : null;
+    return {
+      versionId,
+      groups: prev.groups,          // 保留舊建議詞
+      fetchedAt: prev.fetchedAt,
+      fingerprint: prev.fingerprint
+    };
+  }
+
+  // 抓取成功才套用新的建議詞；失敗時保留舊的，回傳是否真的換掉。
+  function loraApplyCivFetched(prevCiv, fetched) {
+    const prev = loraParseAuthor({ civitai: prevCiv || {} }).civitai;
+    const f = fetched && typeof fetched === "object" ? fetched : {};
+    const groups = loraNormGroups(f.groups);
+    const fingerprint = typeof f.fingerprint === "string" ? f.fingerprint : "";
+    const fetchedAt = Number(f.fetchedAt) || Date.now();
+    // 以伺服器回應的版本為準；沒有才沿用原本綁定的版本
+    const fv = Number(f.versionId);
+    const next = {
+      versionId: Number.isFinite(fv) && fv > 0 ? Math.floor(fv)
+        : (prev.versionId != null ? prev.versionId : null),
+      groups,
+      fetchedAt,
+      fingerprint
+    };
+    const changed = !!prev.fingerprint && prev.fingerprint !== fingerprint;
+    return { civitai: next, changed, got: groups.length > 0 };
+  }
+
+  // 取消版本連結：只清 versionId，作者建議觸發詞保留不動。
+  function loraUnlinkCivState(prevCiv) {
+    const prev = loraParseAuthor({ civitai: prevCiv || {} }).civitai;
+    return {
+      versionId: null,
+      groups: prev.groups,
+      fetchedAt: prev.fetchedAt,
+      fingerprint: prev.fingerprint
+    };
+  }
+
+  // 探索中心下載安裝：伺服器回空建議詞時不得清掉既有的非空建議詞。
+  function loraDownloadedAuthorState(prevCiv, vid, author) {
+    const prev = loraParseAuthor({ civitai: prevCiv || {} }).civitai;
+    const a = author && typeof author === "object" ? author : {};
+    const incoming = loraNormGroups(a.groups);
+    const groups = incoming.length ? incoming : prev.groups;
+    return {
+      versionId: Number(vid) || prev.versionId || null,
+      groups,
+      fetchedAt: incoming.length ? (Number(a.fetchedAt) || Date.now()) : prev.fetchedAt,
+      fingerprint: incoming.length ? String(a.fingerprint || "") : prev.fingerprint
+    };
+  }
+
+  /* ==== LORA_PERSIST_CORE_END ==== */
 
   // Migration operates on an injectable storage in tests; the application only supplies its own store here.
   const loraLoadResult = window.LoraMigration.readAndMigrate(
@@ -1054,6 +1192,99 @@
     if (first) toast(count > 1 ? `${first}（另有 ${count - 1} 個 LoRA）` : first, "warn", 6500);
   }
 
+  /* ── 觸發詞分類（依 tag_categories／tag_semantics 判定）─────
+   * 讓使用者看得到每個觸發詞帶了什麼進來（角色？服裝？髮色？）。
+   */
+  const TRIGGER_CAT_LABEL = {
+    character: "角色", clothing: "服裝", body: "身形", pose: "姿勢", expression: "表情",
+    composition: "構圖", background: "背景", style: "風格", adult: "成人", other: "其他"
+  };
+
+  // 作者建議詞的分類標示（比 TRIGGER_CAT_LABEL 更完整，用於逐詞勾選清單）
+  const LORA_SUG_TAG_LABEL = {
+    character: "角色", clothing: "服裝配件", body: "人物設計", pose: "姿勢動作",
+    expression: "表情視線", composition: "畫面構圖", background: "背景場景",
+    style: "畫風品質", adult: "成人內容", other: "其他"
+  };
+
+  function triggerCategory(tag) {
+    const t = String(tag || "").trim();
+    const cats = window.TagCategories;
+    const sem = window.TagSemantics;
+    let label = "自訂詞";
+    let id = "other";
+    if (cats && typeof cats.of === "function") {
+      const known = typeof cats.has === "function" ? cats.has(t) : true;
+      if (known) {
+        id = String(cats.of(t) || "other");
+        label = TRIGGER_CAT_LABEL[id] || "其他";
+      }
+    }
+    let detail = "";
+    if (sem && typeof sem.attributeKindOf === "function") {
+      const k = sem.attributeKindOf(t);
+      if (k && k.label) detail = k.label;
+    }
+    return { id: id, label: label, detail: detail };
+  }
+
+  // 觸發詞分類的短標籤：分類 + 語意屬性（服裝・整套服裝）
+  function triggerCategoryTag(tag) {
+    const c = triggerCategory(tag);
+    return c.detail && c.detail !== c.label ? c.label + "・" + c.detail : c.label;
+  }
+
+  function triggerCategorySummary(triggers) {
+    const counts = new Map();
+    (Array.isArray(triggers) ? triggers : []).forEach(t => {
+      const key = triggerCategoryTag(t);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return Array.from(counts.entries()).map(([k, v]) => k + " " + v).join("、");
+  }
+
+  /* ── 生成前衝突提示（只提示，不阻擋生成）────────────────────
+   * 第一階段只做偵測與說明：不刪標籤、不改提示詞、不擋生成，
+   * 使用者自己決定要不要調整。
+   * 卡片沿用既有 .toast 樣式（不動 app.css、不改主流程版面）。
+   */
+  let conflictNoticeEl = null;
+
+  function showConflictNotice(conflicts) {
+    const list = Array.isArray(conflicts) ? conflicts : [];
+    if (conflictNoticeEl) { conflictNoticeEl.remove(); conflictNoticeEl = null; }
+    if (!list.length) return;
+    const box = $("toasts");
+    if (!box) return;
+    const hard = list.filter(c => c.level === "hard").length;
+    const title = hard
+      ? "生成前提醒：這次的標籤有 " + hard + " 處直接打架（只是提醒，不會擋生成）"
+      : "生成前提醒：這次的標籤有 " + list.length + " 處可能不是你想要的（只是提醒，不會擋生成）";
+    const rows = list.map(c => {
+      const kind = c.level === "hard" ? "直接打架" : (c.level === "info" ? "小提醒" : "可能重複");
+      const tags = (c.tags || []).map(t => esc(t)).join("、");
+      const srcs = Array.from(new Set((c.sides || []).map(s => s.sourceLabel)));
+      const src = srcs.length ? "　來源：" + srcs.map(s => esc(s)).join("、") : "";
+      return '<div><b>' + kind + "</b>：" + esc(c.why || "") +
+        (tags ? ' <span class="meta">（' + tags + "）</span>" : "") + esc(src) + "</div>";
+    }).join("");
+    const el = document.createElement("div");
+    el.className = "toast warn";
+    el.id = "conflictNotice";
+    el.setAttribute("role", "status");
+    el.style.flexDirection = "column";
+    el.style.alignItems = "flex-start";
+    el.style.gap = "6px";
+    el.style.maxWidth = "620px";
+    el.style.textAlign = "left";
+    el.innerHTML = "<div><b>" + esc(title) + "</b></div>" + rows +
+      '<button type="button" class="btn btn-ghost btn-sm" data-conflict-close>知道了</button>';
+    box.appendChild(el);
+    conflictNoticeEl = el;
+    const close = el.querySelector("[data-conflict-close]");
+    if (close) close.onclick = () => { el.remove(); if (conflictNoticeEl === el) conflictNoticeEl = null; };
+  }
+
   async function generate() {
     if (S.running || S.starting) return;
 
@@ -1085,6 +1316,8 @@
 
     // ③ 取快照（標籤狀態、提示詞、負面、設定、LoRA 一次進）——之後請求與紀錄同源
     const snap = snapshotNow();
+    // 生成前把衝突講清楚：只提示，不擋生成，也不刪任何標籤
+    showConflictNotice(snap.conflicts);
     const genId = "G" + (++genSeq) + "-" + Date.now().toString(36);
     // 檔名專用 tag：ComfyUI 用「目前目錄最大編號 + 1」產生檔名，刪除最新版後
     // 下一次生成會重用同名檔。每次生成給一個 UUID（只有 hex 與 -，Windows/ComfyUI 都安全），
@@ -2015,10 +2248,30 @@
       neg: typeof item.neg === "string" ? item.neg : "",
       loraAction: hasLoras ? "replace" : "keep",
       loraList,
+      // 以歷史為底，但保留目前沒被歷史提到的 LoRA 條目與它們的作者建議詞
+      loraMerged: hasLoras ? loraMergeHistoryLoras(loraList, S.loras) : null,
       summary: hasLoras
         ? (loraList.length ? `會替換目前 LoRA（${loraList.length} 個）。` : "會清空目前 LoRA（這筆歷史保存的角色清單為空）。")
         : "這筆歷史沒有 LoRA 欄位，目前 LoRA 保留。"
     };
+  }
+
+  // 歷史還原「以歷史取代」：以歷史為底，但保留目前沒被歷史提到的 LoRA
+  // 條目與它們的作者建議觸發詞（不讓目前的設定憑空消失）。
+  function loraMergeHistoryLoras(historyItems, currentItems) {
+    const hist = Array.isArray(historyItems) ? historyItems : [];
+    const cur = Array.isArray(currentItems) ? currentItems : [];
+    const key = n => String(n || "").toLowerCase();
+    const histKeys = new Set(hist.map(l => key(l && l.name)));
+    const out = hist.map(l => Object.assign({}, l));
+    const kept = [];
+    cur.forEach(it => {
+      if (!it || !it.name) return;
+      if (histKeys.has(key(it.name))) return;   // 歷史有提到 → 以歷史為準
+      out.push(Object.assign({}, it));           // 歷史沒提到 → 保留目前這筆
+      kept.push(it.name);
+    });
+    return { items: out, kept: kept };
   }
 
   function buildPositiveReusePlan(item) {
@@ -2086,24 +2339,104 @@
     </section>`;
   }
 
-  function commitReuse(plan) {
+  /* ── 狀態還原視窗：可調整內容 ────────────────────────────────
+     套用動作固定在視窗下緣（sticky），不論內容多長都看得到、隨時能按。
+     可調整：勾選要還原的歷史正向標籤、Negative 模式、LoRA 模式、補充描述模式。
+     預設狀態（全部勾選、Negative／LoRA 依欄位存在與否）與原本「全有或全無」完全一致。 */
+  let RU = null;          // 目前視窗狀態
+  let ruBound = false;    // modalBody 事件只綁一次
+
+  function reuseKey(e) {
+    return String(e && e.t || "").toLowerCase().trim().replace(/[_\s]+/g, " ");
+  }
+
+  // 預設狀態：全部標籤勾選；Negative／LoRA 依紀錄欄位是否存在決定（等同舊行為）。
+  function reuseStateOf(plan) {
+    const hist = plan.positive ? plan.positive.sel : [];
+    const checked = new Set();
+    hist.forEach((e, i) => checked.add(i));
+    return {
+      checked: checked,
+      negMode: plan.negAction === "replace" ? (plan.neg ? "replace" : "clear") : "keep",
+      loraMode: plan.loraAction === "replace"
+        ? ((plan.loraList && plan.loraList.length) ? "replace" : "clear")
+        : "keep",
+      extraMode: "replace"
+    };
+  }
+
+  // 套用後的選取：
+  //   全部勾選 → 完全還原（整組換成歷史標籤，與原本「全有或全無」相同）。
+  //   部分勾選 → 只把勾選的歷史標籤帶入目前提示詞；其餘保留目前內容。
+  function reuseResultSel(plan, st) {
+    const hist = plan.positive ? plan.positive.sel : [];
+    const allChecked = hist.every((e, i) => st.checked.has(i));
+    if (allChecked) return hist.slice();
+    const cur = (window.Tags && typeof window.Tags.snapshot === "function")
+      ? window.Tags.snapshot()
+      : (plan.positive ? plan.positive.currentSel : []);
+    const out = cur.map(e => ({ t: e.t, w: e.w }));
+    const idx = {};
+    out.forEach((e, i) => { const k = reuseKey(e); if (!(k in idx)) idx[k] = i; });
+    hist.forEach((e, i) => {
+      if (!st.checked.has(i)) return;
+      const k = reuseKey(e);
+      const j = idx[k];
+      if (j === undefined) { idx[k] = out.length; out.push({ t: e.t, w: e.w }); }
+      else out[j] = { t: e.t, w: e.w };
+    });
+    return out;
+  }
+  // 套用後各部分的結果（keep 表示不動目前值）。
+  function reuseApply(plan, st) {
+    return {
+      sel: reuseResultSel(plan, st),
+      negMode: st.negMode,
+      negText: st.negMode === "keep" ? null : (st.negMode === "clear" ? "" : (plan.neg || "")),
+      loraMode: st.loraMode,
+      // replace：以歷史為底，但保留目前沒被歷史提到的 LoRA 條目與作者建議詞
+      loraList: st.loraMode === "keep" ? null
+        : (st.loraMode === "clear" ? []
+          : ((plan.loraMerged && plan.loraMerged.items) || plan.loraList || [])),
+      loraKept: st.loraMode === "replace" && plan.loraMerged ? plan.loraMerged.kept : [],
+      extraMode: st.extraMode,
+      extra: st.extraMode === "keep" ? null : (st.extraMode === "clear" ? "" : (plan.extra || ""))
+    };
+  }
+
+  function commitReuse(plan, st) {
     if (!plan || !plan.positiveReady) {
       toast("這筆舊紀錄缺少完整提示詞資料，無法安全套用", "warn");
       return false;
     }
+    const state = st || reuseStateOf(plan);
+    // 明確清空 LoRA 是不可逆的破壞性動作 → 一定先問一次
+    if (state.loraMode === "clear") {
+      // 真實瀏覽器一定有 confirm；非瀏覽器測試環境沒有時直接略過這次確認
+      if (typeof window !== "undefined" && typeof window.confirm === "function") {
+        const ok = window.confirm(
+          "確定要清空目前的 LoRA 設定嗎？\n\n" +
+          "會一併移除所有 LoRA 的權重、我的觸發詞與作者建議觸發詞。\n" +
+          "（按取消就不會動到任何東西。）");
+        if (!ok) { toast("沒有清空任何東西。", "ok", 2500); return false; }
+      }
+    }
+    const r = reuseApply(plan, state);
     let nextLoras = null;
-    if (plan.loraAction !== "keep") {
-      nextLoras = loraParseItems({ v: 2, items: plan.loraList });
+    if (r.loraMode !== "keep") {
+      nextLoras = loraParseItems({ v: 2, items: r.loraList });
       const saved = window.LoraMigration.saveState(localStorage, { items: nextLoras }, loraSerialize);
       S.loraMigrationResult = saved;
       if (!saved.ok) { toast(saved.message, "err", 6500); return false; }
     }
-    try { window.Tags.restore(plan.sel); }
+    try { window.Tags.restore(r.sel); }
     catch (e) { toast("套用失敗，目前提示詞沒有變更", "err"); return false; }
-    $("pos").value = plan.extra;
-    try { localStorage.setItem("ui.extra", plan.extra); } catch (e) { /* ignore */ }
-    if (plan.negAction === "replace") { $("neg").value = plan.neg; persistSettings(); }
-    if (plan.loraAction !== "keep") {
+    if (r.extraMode !== "keep") {
+      $("pos").value = r.extra;
+      try { localStorage.setItem("ui.extra", r.extra); } catch (e) { /* ignore */ }
+    }
+    if (r.negMode !== "keep") { $("neg").value = r.negText; persistSettings(); }
+    if (r.loraMode !== "keep") {
       S.loras = nextLoras;
       S.loraCiv = {};
       if (LORA.active && !loraItem(LORA.active)) { LORA.active = null; LORA.editing = -1; }
@@ -2115,25 +2448,209 @@
     return true;
   }
 
+  function reuseNegLabel(mode) {
+    return mode === "keep" ? "保留目前內容" : mode === "clear" ? "將清空" : "取代";
+  }
+
+  function reuseLoraLabel(mode, plan) {
+    if (mode === "keep") return "保留目前內容";
+    if (mode === "clear") return "將清空";
+    return (plan.loraList && plan.loraList.length) ? "取代" : "將清空";
+  }
+
+  function reuseExtraLabel(mode) {
+    return mode === "keep" ? "保留目前內容" : mode === "clear" ? "將清空" : "取代";
+  }
+
+  function reuseSummaryText(plan, st) {
+    const total = plan.positive ? plan.positive.sel.length : 0;
+    const loraCount = (plan.loraList && plan.loraList.length) || 0;
+    const negBit = st.negMode === "keep" ? "目前 Negative 保留"
+      : st.negMode === "replace" ? "會以歷史 Negative 取代" : "會清空目前 Negative";
+    const keptCount = (st.loraMode === "replace" && plan.loraMerged) ? plan.loraMerged.kept.length : 0;
+    const loraBit = st.loraMode === "keep" ? "目前 LoRA 保留"
+      : st.loraMode === "replace"
+        ? ("會替換目前 LoRA（" + loraCount + " 個）"
+          + (keptCount ? "；會保留 " + keptCount + " 個目前不在歷史裡的 LoRA 設定（含作者建議詞）" : ""))
+        : "會清空目前 LoRA（包含作者建議觸發詞，套用前會再問一次）";
+    const extraBit = st.extraMode === "keep" ? "補充描述保留目前"
+      : st.extraMode === "replace" ? "補充描述以歷史文字取代" : "會清空補充描述";
+    return "將還原 " + st.checked.size + " / " + total + " 個歷史正向標籤 · "
+      + negBit + " · " + loraBit + " · " + extraBit;
+  }
+
+  function reuseTagRow(e, i, st) {
+    const w = positiveTagWeight(e);
+    const zh = (window.Tags && typeof window.Tags.tagZh === "function") ? window.Tags.tagZh(e.t) : "";
+    return '<label class="ru-tag"><input type="checkbox" data-ru-tag="' + i + '"'
+      + (st.checked.has(i) ? " checked" : "") + "><span class=\"ru-tag-t\">"
+      + esc(e.t) + (Math.abs(w - 1) > 1e-9 ? ' <i>×' + w.toFixed(1) + "</i>" : "")
+      + (zh ? '<span class="ru-tag-zh">' + esc(zh) + "</span>" : "") + "</span></label>";
+  }
+
+  function reuseModeRadios(group, current, options, allowReplace) {
+    return options.map(o => {
+      const dis = (o[0] === "replace" && !allowReplace) ? " disabled" : "";
+      return '<label class="ru-mode"><input type="radio" name="ru' + group + '" data-ru-mode="' + group
+        + '" value="' + o[0] + '"' + (current === o[0] ? " checked" : "") + dis + "> " + esc(o[1]) + "</label>";
+    }).join(" ");
+  }
+
+  function reusePreviewHtml(plan, st) {
+    const r = reuseApply(plan, st);
+    const curPos = ($("pos") && $("pos").value) || "";
+    const curNeg = ($("neg") && $("neg").value) || "";
+    const curLoras = (S.loras || []).map(l => esc(l.display || l.name) + " × " + Number(l.strength || 0).toFixed(2)).join("、");
+    const nowTags = (window.Tags && typeof window.Tags.snapshot === "function")
+      ? window.Tags.snapshot().map(e => e.t) : [];
+    const tags = r.sel.map(e => {
+      const w = positiveTagWeight(e);
+      return e.t + (Math.abs(w - 1) > 1e-9 ? " (" + w.toFixed(1) + ")" : "");
+    });
+    const extraText = r.extraMode === "keep" ? curPos : (r.extra || "");
+    if (extraText) tags.push(extraText);
+    const posText = tags.join(", ") || "（空的）";
+    const negText = r.negMode === "keep" ? curNeg : (r.negText || "");
+    const loraText = r.loraMode === "keep" ? curLoras
+      : (r.loraList && r.loraList.length
+        ? r.loraList.map(l => esc(l.display || l.name) + " × " + Number(l.strength || 0).toFixed(2)).join("、")
+        : "（清空）");
+    return "<h3>目前 Positive</h3><pre>" + esc(nowTags.join(", ") || "（空的）") + "</pre>"
+      + "<h3>套用後 Positive</h3><pre>" + esc(posText) + "</pre>"
+      + "<h3>套用後 Negative</h3><pre>" + esc(negText || "（空的）") + "</pre>"
+      + "<h3>套用後 LoRA</h3><pre>" + esc(loraText || "（空的）") + "</pre>";
+  }
+
+  function reuseHtml(plan, st) {
+    const ready = plan.positiveReady;
+    const hist = plan.positive ? plan.positive.sel : [];
+    const total = hist.length;
+    const curNeg = ($("neg") && $("neg").value) || "";
+    const curPos = ($("pos") && $("pos").value) || "";
+    const curLoras = (S.loras || []).map(l => esc(l.display || l.name) + " × " + Number(l.strength || 0).toFixed(2)).join("、");
+    const histLoras = (plan.loraList || []).map((l, i) => esc(l.display || l.name) + " × " + Number(l.strength || 0).toFixed(2) + "（第 " + (i + 1) + " 個）").join("、");
+    const out = [];
+    out.push('<div class="ru-scroll">');
+    out.push('<p class="meta">來源：這張歷史圖片。寫入目標：目前提示詞。</p>');
+    out.push('<div class="ru-summary" id="ruSummary">' + esc(reuseSummaryText(plan, st)) + "</div>");
+    if (!ready) out.push('<p role="alert" class="ru-warn">' + esc(plan.positiveError) + "目前內容不會變更。</p>");
+    out.push('<section class="ru-sec" aria-label="正向標籤勾選">');
+    out.push('<details class="ru-details" open><summary>要還原的正向標籤（<span id="ruTagCount">' + st.checked.size + " / " + total + "</span>）</summary>");
+    out.push('<div class="ru-tools"><button type="button" class="btn btn-soft btn-sm" data-ru-all>全選</button>'
+      + '<button type="button" class="btn btn-soft btn-sm" data-ru-none>全不選</button>'
+      + '<span class="meta">全部勾選＝整組還原（與原本相同）；只勾一部分＝只帶入勾選的標籤，其餘保留目前提示詞。</span></div>');
+    out.push('<div class="ru-tags">' + hist.map((e, i) => reuseTagRow(e, i, st)).join("") + "</div>");
+    out.push("</details></section>");
+    out.push('<section class="ru-sec prompt-diff" aria-label="Negative 還原差異">');
+    out.push('<h3 id="ruNegLabel">Negative · ' + esc(reuseNegLabel(st.negMode)) + "</h3>");
+    out.push('<div class="ru-modes">' + reuseModeRadios("neg", st.negMode,
+      [["keep", "保留目前"], ["replace", "以歷史取代"], ["clear", "清空"]], plan.negAction === "replace") + "</div>");
+    out.push('<details class="ru-details"><summary>Negative 完整文字</summary><div class="ru-full">'
+      + "<p><b>目前：</b></p><pre>" + esc(curNeg || "（空的）") + "</pre>"
+      + "<p><b>歷史：</b></p><pre>" + esc(plan.negAction === "replace" ? (plan.neg || "（歷史 Negative 是空的）") : "（這筆紀錄沒有 Negative 欄位）") + "</pre></div></details>");
+    out.push("</section>");
+    out.push('<section class="ru-sec prompt-diff" aria-label="LoRA 還原差異">');
+    out.push('<h3 id="ruLoraLabel">LoRA · ' + esc(reuseLoraLabel(st.loraMode, plan)) + "</h3>");
+    out.push('<div class="ru-modes">' + reuseModeRadios("lora", st.loraMode,
+      [["keep", "保留目前"], ["replace", "以歷史取代"], ["clear", "清空"]], plan.loraAction === "replace") + "</div>");
+    out.push('<details class="ru-details"><summary>LoRA 完整清單</summary><div class="ru-full">'
+      + "<p><b>目前：</b></p><p>" + (curLoras || "（空的）") + "</p>"
+      + "<p><b>歷史：</b></p><p>" + (histLoras || "（這筆紀錄沒有 LoRA 欄位）") + "</p></div></details>");
+    out.push("</section>");
+    out.push('<section class="ru-sec" aria-label="補充描述模式">');
+    out.push('<h3 id="ruExtraLabel">補充描述 · ' + esc(reuseExtraLabel(st.extraMode)) + "</h3>");
+    out.push('<div class="ru-modes">' + reuseModeRadios("extra", st.extraMode,
+      [["keep", "保留目前"], ["replace", "以歷史取代"], ["clear", "清空"]], true) + "</div>");
+    out.push('<details class="ru-details"><summary>補充描述完整文字</summary><div class="ru-full">'
+      + "<p><b>目前：</b></p><pre>" + esc(curPos || "（空的）") + "</pre>"
+      + "<p><b>歷史：</b></p><pre>" + esc((plan.extra || "") || "（空的）") + "</pre></div></details>");
+    out.push("</section>");
+    out.push('<section class="ru-sec prompt-diff" id="ruPreview" aria-label="套用後預覽">' + reusePreviewHtml(plan, st) + "</section>");
+    out.push('<p class="meta">尺寸、步數、CFG、Seed、模型及其他生成設定都保留目前值。</p>');
+    out.push("</div>");   // ru-scroll 結束
+    out.push('<div class="modal-foot ru-foot"><button type="button" class="btn btn-ghost" data-close>取消</button>'
+      + '<button type="button" class="btn btn-primary" data-reuse="confirm"' + (ready ? "" : " disabled")
+      + ">還原已保存的提示詞狀態</button></div>");
+    return out.join("");
+  }
+
+  function reuseUpdate() {
+    if (!RU) return;
+    const body = $("modalBody");
+    if (!body || !body.querySelector) return;
+    const plan = RU.plan, st = RU.state;
+    const sum = body.querySelector("#ruSummary");
+    if (sum) sum.textContent = reuseSummaryText(plan, st);
+    const cnt = body.querySelector("#ruTagCount");
+    if (cnt) cnt.textContent = st.checked.size + " / " + (plan.positive ? plan.positive.sel.length : 0);
+    const nl = body.querySelector("#ruNegLabel");
+    if (nl) nl.textContent = "Negative · " + reuseNegLabel(st.negMode);
+    const ll = body.querySelector("#ruLoraLabel");
+    if (ll) ll.textContent = "LoRA · " + reuseLoraLabel(st.loraMode, plan);
+    const el = body.querySelector("#ruExtraLabel");
+    if (el) el.textContent = "補充描述 · " + reuseExtraLabel(st.extraMode);
+    const pv = body.querySelector("#ruPreview");
+    if (pv) pv.innerHTML = reusePreviewHtml(plan, st);
+  }
+
+  function reuseOnChange(e) {
+    if (!RU) return;
+    const t = e.target;
+    if (!t || !t.dataset) return;
+    if (t.dataset.ruTag !== undefined) {
+      const i = Number(t.dataset.ruTag);
+      if (t.checked) RU.state.checked.add(i); else RU.state.checked.delete(i);
+      reuseUpdate();
+      return;
+    }
+    const g = t.dataset.ruMode;
+    if (!g) return;
+    if (g === "neg") RU.state.negMode = t.value;
+    else if (g === "lora") RU.state.loraMode = t.value;
+    else if (g === "extra") RU.state.extraMode = t.value;
+    reuseUpdate();
+  }
+
+  function reuseOnClick(e) {
+    if (!RU) return;
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const all = t.closest("[data-ru-all]");
+    const none = t.closest("[data-ru-none]");
+    if (!all && !none) return;
+    const total = RU.plan.positive ? RU.plan.positive.sel.length : 0;
+    const next = new Set();
+    if (all) for (let i = 0; i < total; i++) next.add(i);
+    RU.state.checked = next;
+    const body = $("modalBody");
+    if (body && body.querySelectorAll) {
+      body.querySelectorAll("[data-ru-tag]").forEach(cb => {
+        cb.checked = next.has(Number(cb.dataset.ruTag));
+      });
+    }
+    reuseUpdate();
+  }
+
+  function reuseBind() {
+    const body = $("modalBody");
+    if (!body) return;
+    if (!ruBound && typeof body.addEventListener === "function") {
+      ruBound = true;
+      body.addEventListener("change", reuseOnChange);
+      body.addEventListener("click", reuseOnClick);
+    }
+    const confirm = body.querySelector('[data-reuse="confirm"]');
+    if (confirm) confirm.onclick = () => { if (RU && commitReuse(RU.plan, RU.state)) closeModal(); };
+  }
+
   function reusePrompt(it) {
     const plan = buildReusePlan(it);
-    const currentLoras = (S.loras || []).map(l => `${esc(l.display || l.name)} × ${Number(l.strength || 0).toFixed(2)}`).join("、");
-    const restoredLoras = plan.loraAction === "keep" ? currentLoras :
-      (plan.loraList || []).map(l => `${esc(l.display || l.name)} × ${Number(l.strength || 0).toFixed(2)}`).join("、");
-    openModal("還原已保存的提示詞狀態", `<p>來源：這張歷史圖片。寫入目標：目前提示詞。</p>
-      ${plan.positiveReady ? `<p>會還原歷史保存的正向標籤與補充描述。</p>` : `<p role="alert">${esc(plan.positiveError)}目前內容不會變更。</p>`}
-      ${positiveReusePreview(plan.positive)}
-      <p>${esc(plan.summary)}</p>
-      <section class="prompt-diff" aria-label="Negative 還原差異"><h3>Negative · ${plan.negAction === "keep" ? "保留目前內容" : plan.neg ? "取代" : "將清空"}</h3><p><b>目前：</b><pre>${esc($("neg") ? $("neg").value : "") || "（空的）"}</pre></p><p><b>還原後：</b><pre>${esc(plan.negAction === "keep" ? ($( "neg") ? $("neg").value : "") : plan.neg) || "（空的）"}</pre></p></section>
-      <section class="prompt-diff" aria-label="LoRA 還原差異"><h3>LoRA · ${plan.loraAction === "keep" ? "保留目前內容" : plan.loraList.length ? "取代" : "將清空"}</h3>
-        <p><b>目前：</b>${currentLoras || "（空的）"}</p>
-        <p><b>還原後：</b>${plan.loraAction === "keep" ? (restoredLoras || "保留目前空清單") : restoredLoras || "將清空"}</p></section>
-      <p>尺寸、步數、CFG、Seed、模型及其他生成設定都保留目前值。</p>
-      ${plan.loraList && plan.loraList.length ? `<ul>${plan.loraList.map((l, i) => `<li>${esc(l.display || l.name)} × ${Number(l.strength || 0).toFixed(2)}（第 ${i + 1} 個）</li>`).join("")}</ul>` : ""}
-      <div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>取消</button>
-      <button type="button" class="btn btn-primary" data-reuse="confirm"${plan.positiveReady ? "" : " disabled"}>還原已保存的提示詞狀態</button></div>`);
-    const confirm = $("modalBody").querySelector('[data-reuse="confirm"]');
-    confirm.onclick = () => { if (commitReuse(plan)) closeModal(); };
+    RU = { plan: plan, state: reuseStateOf(plan) };
+    openModal("還原已保存的提示詞狀態", reuseHtml(plan, RU.state));
+    const mb = $("modalBody");
+    if (mb && mb.classList) mb.classList.add("ru-modal");
+    reuseBind();
+    reuseUpdate();
   }
 
   function reuseTextPrompt(it) {
@@ -3280,7 +3797,9 @@
     anchor: { name: "", nameOverride: "", traits: [], triggerTraits: [], traitsText: "", confirmed: false },
     countConfirmed: false, countDenied: false, advancedOpen: false,
     posSource: "current", overrides: new Map(),
-    plan: null, input: null, fingerprint: "", stale: false, applying: false
+    plan: null, input: null, fingerprint: "", stale: false, applying: false,
+    // 預覽當時的資料快照：只為了在資料真的變了時說清楚「哪裡變了」
+    snapshot: null, staleReason: ""
   };
   function swSourceInfo(it) {
     const o = it && typeof it === "object" ? it : {};
@@ -3432,15 +3951,17 @@
     return "unknown";
   }
   // planner 與 fingerprint 讀的同一份有效來源：只組一次，兩邊都用它。
-  function swEffectiveInput() {
+  // extra（補充描述的兩份來源）由呼叫端組一次傳進來，planner 與指紋才不會各讀一次而對不上。
+  function swEffectiveInput(extra) {
     swSyncAnchorTraits();
+    const ex = extra || swExtraState();
     const info = swSourceInfo(SW.it || {});
     const item = swTargetItem(SW.targetName);
     const anchorName = swEffectiveAnchorName();
     return {
       source: {
         sel: info.sel,
-        posText: swCurrentPosText(),
+        posText: ex.domPos,
         historyExtra: info.extra,
         historyExtraPresent: info.extraAvailable,
         negRaw: info.neg,
@@ -3473,21 +3994,77 @@
     const ts = window.TagSemantics;
     return (ts && typeof ts.version === "function") ? String(ts.version()) : "none";
   }
+  // 補充描述的兩份來源一次讀完：畫面上的 #pos 與儲存的 ui.extra。
+  // planner、fingerprint、快照三者共用這一份，避免「指紋讀 ui.extra、計畫讀 #pos」而對不上。
+  function swExtraState() {
+    const rd = swRawRead("ui.extra");
+    return {
+      domPos: swCurrentPosText(),
+      stored: rd.ok ? rd.value : null,
+      readFailed: !rd.ok
+    };
+  }
+  // 目前已選的標籤：套用時會整組取代，所以也算計畫依賴的資料。
+  // 讀原始字串而不是記憶體物件：讀取失敗時不會讓指紋計算拋錯，
+  // 失敗與否另外用旗標帶進指紋（讀不到與讀到空值必須分得開）。
+  function swCurrentSel() {
+    try {
+      const raw = (window.Tags && typeof window.Tags.selectionRaw === "function")
+        ? window.Tags.selectionRaw() : null;
+      if (raw && raw.ok) return { raw: String(raw.value == null ? "" : raw.value), readFailed: false };
+      return { raw: null, readFailed: true };
+    } catch (e) {
+      return { raw: null, readFailed: true };
+    }
+  }
   // 穩定指紋：涵蓋 planner 的完整有效輸入（來源標籤、作者建議詞、目標 LoRA、逐項選擇）
   // 與即將寫入的目標值；不因無關的畫面狀態改變。
-  function swFingerprint(input) {
+  function swFingerprint(input, extra) {
     // 寫入目標同樣要能分辨「讀不到」與「讀到 null」：
     // 讀取失敗時指紋會與讀取成功時不同，舊預覽自然失效（fail-closed）。
-    const rdExtra = swRawRead("ui.extra");
+    const ex = extra || swExtraState();
+    const inp = input || swEffectiveInput(ex);
+    const cur = swCurrentSel();
     return window.SmartSwapCore.fingerprint({
       request: {
-        input: input || swEffectiveInput(),
+        input: inp,
         overrides: swOverrideList(),
         posSource: SW.posSource,
         semantics: { version: swSemanticsVersion() }
       },
-      writeTarget: { uiExtra: rdExtra.ok ? rdExtra.value : null, uiExtraReadFailed: !rdExtra.ok }
+      writeTarget: {
+        uiExtra: ex.stored,
+        uiExtraReadFailed: ex.readFailed,
+        // 已選標籤也要算進去：套用時會整組取代，期間被改過就不能照舊套用。
+        currentSel: cur.raw,
+        currentSelReadFailed: cur.readFailed
+      }
     });
+  }
+  // 預覽當時的資料快照：只在「資料真的變了」時用來說明是哪一塊變了。
+  function swSnapshotOf(input, extra) {
+    const ex = extra || swExtraState();
+    const inp = input || swEffectiveInput(ex);
+    const cur = swCurrentSel();
+    const j = v => { try { return JSON.stringify(v); } catch (e) { return "?"; } };
+    return {
+      currentSel: j(cur.raw),
+      currentSelReadFailed: !!cur.readFailed,
+      posText: String(inp.source.posText || ""),
+      storedExtra: ex.stored === null || ex.stored === undefined ? "" : String(ex.stored),
+      sourceSel: j(inp.source.sel),
+      historyExtra: String(inp.source.historyExtra || ""),
+      historyExtraPresent: !!inp.source.historyExtraPresent,
+      negRaw: String(inp.source.negRaw || ""),
+      sourceType: String(inp.source.sourceType || ""),
+      characterCount: String(inp.source.characterCount),
+      targetName: String(inp.target.name || ""),
+      targetEnabled: !!inp.target.enabled,
+      targetTriggers: j(inp.target.personalTriggers),
+      targetAuthor: j(inp.target.authorGroups),
+      anchor: j(inp.target.identityAnchor),
+      semantics: swSemanticsVersion()
+    };
   }
   function swOpen(it) {
     if (!window.SmartSwapCore || typeof window.SmartSwapCore.planCharacterSwap !== "function") {
@@ -3526,21 +4103,82 @@
   function swClose() {
     SW.active = false; SW.it = null; SW.plan = null; SW.input = null;
     SW.overrides = new Map(); SW.stale = false; SW.applying = false;
+    SW.snapshot = null; SW.staleReason = "";
   }
   function swPlan() {
     if (!SW.active) return;
-    SW.input = swEffectiveInput();
-    SW.plan = window.SmartSwapCore.planCharacterSwap(SW.input,
-      { TagCategories: window.TagCategories, TagSemantics: window.TagSemantics },
-      { overrides: SW.overrides, posSource: SW.posSource });
-    SW.fingerprint = swFingerprint(SW.input);
+    // 補充描述只讀一次：planner、指紋、快照共用同一份資料，
+    // 這樣「同一份資料」一定得到「同一個指紋」。
+    const extra = swExtraState();
+    let input = null, plan = null;
+    try {
+      input = swEffectiveInput(extra);
+      plan = window.SmartSwapCore.planCharacterSwap(input,
+        { TagCategories: window.TagCategories, TagSemantics: window.TagSemantics },
+        { overrides: SW.overrides, posSource: SW.posSource });
+    } catch (e) {
+      // 產生預覽失敗時不能變成「按了沒反應」的死路：
+      // 保留原本的預覽（資料沒變），並用白話話語告知可以再按一次。
+      toast("產生預覽失敗，請再按一次「產生預覽」", "err", 5000);
+      swRender();
+      return;
+    }
+    SW.input = input;
+    SW.plan = plan;
+    SW.fingerprint = swFingerprint(input, extra);
+    SW.snapshot = swSnapshotOf(input, extra);
     SW.stale = false;
+    SW.staleReason = "";
     swRender();
   }
-  function swMarkStale() {
-    if (!SW.active || SW.applying || SW.stale) return;
+  // 判斷預覽是否還能套用：**以指紋為唯一準據**。
+  // 事件（tags:change／#pos input）只負責提醒「可能變了」；
+  // 真的變不變由指紋比對決定，所以單純重畫畫面不會讓有效的預覽失效。
+  function swCheckStale(source) {
+    if (!SW.active || SW.applying) return;
+    if (!SW.plan || !SW.fingerprint) return;   // 還沒有預覽，沒有東西會過期
+    let fp = "";
+    try { fp = swFingerprint(); }
+    catch (e) {
+      // 指紋算不出來＝無法確認資料是否改變 → 保守擋下（fail-closed）
+      swSetStale("無法確認資料是否改變了，請按「產生預覽」重新看一次。");
+      return;
+    }
+    if (fp === SW.fingerprint) {
+      // 資料沒變（只是重畫）→ 預覽仍然有效
+      if (SW.stale) { SW.stale = false; SW.staleReason = ""; swRender(); }
+      return;
+    }
+    swSetStale(swStaleReason());
+  }
+  function swSetStale(reason) {
+    const msg = reason || "資料在預覽期間改變了，請按「產生預覽」重新看一次。";
+    if (SW.stale && SW.staleReason === msg) return;
     SW.stale = true;
+    SW.staleReason = msg;
     swRender();
+  }
+  // 說清楚「哪裡變了」：比對預覽當時的快照與現在的資料，只講白話。
+  function swStaleReason() {
+    let now = null;
+    try { now = swSnapshotOf(swEffectiveInput(), swExtraState()); }
+    catch (e) { now = null; }
+    const old = SW.snapshot;
+    if (!old || !now) return "資料在預覽期間改變了，請按「產生預覽」重新看一次。";
+    const diffs = [];
+    if (old.currentSel !== now.currentSel) diffs.push("你已選的標籤");
+    if (old.posText !== now.posText || old.storedExtra !== now.storedExtra) diffs.push("補充描述");
+    if (old.targetName !== now.targetName || old.targetEnabled !== now.targetEnabled ||
+        old.targetTriggers !== now.targetTriggers || old.targetAuthor !== now.targetAuthor) {
+      diffs.push("目標 LoRA 的設定");
+    }
+    if (old.anchor !== now.anchor) diffs.push("角色名稱或外觀特徵");
+    if (old.sourceSel !== now.sourceSel || old.historyExtra !== now.historyExtra ||
+        old.historyExtraPresent !== now.historyExtraPresent) diffs.push("原圖的標籤資料");
+    if (old.negRaw !== now.negRaw) diffs.push("負面提示詞");
+    if (old.semantics !== now.semantics) diffs.push("標籤對應規則");
+    if (!diffs.length) return "資料在預覽期間改變了，請按「產生預覽」重新看一次。";
+    return diffs.join("、") + "在預覽期間變了，請按「產生預覽」重新看一次。";
   }
   function swItemLabel(it) {
     const word = it.to ? it.to.t : (it.candidateTo || it.t);
@@ -3762,7 +4400,8 @@
         html += '<p class="meta">確認後才會啟用這個 LoRA；取消不會動到它。</p>';
       }
       if (SW.stale) {
-        html += '<p class="ca-recon-warning" role="alert">資料在預覽期間改變了，請按「產生預覽」重新看一次。</p>';
+        html += '<p class="ca-recon-warning" role="alert">' +
+          esc(SW.staleReason || "資料在預覽期間改變了，請按「產生預覽」重新看一次。") + "</p>";
       }
     }
     html += '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>取消</button>' +
@@ -3958,7 +4597,12 @@
     if (!plan.autoApplicable) { toast("目前來源不安全，不能自動套用", "warn"); return; }
     if (S.running || S.starting) { toast("現在正在生圖，請等這次生成結束再套用", "warn"); return; }
     if (SW.stale || swFingerprint() !== SW.fingerprint) {
-      SW.stale = true; toast("資料已變更，請重新產生預覽後再套用", "warn"); swRender(); return;
+      // 最後一道閘門：指紋不一致就擋下，並說明是哪一塊變了（不寫入任何資料）。
+      SW.stale = true;
+      SW.staleReason = swStaleReason();
+      toast("資料已變更，請重新產生預覽後再套用", "warn");
+      swRender();
+      return;
     }
     const view = window.SmartSwapCore.buildApplyView(plan, SW.input);
     if (!view.applyable) { toast("目前來源不安全，不能自動套用", "warn"); return; }
@@ -4120,6 +4764,8 @@
 
 
   function openModal(title, html) {
+    const mb = $("modalBody");
+    if (mb && mb.classList) mb.classList.remove("ru-modal");
     $("modalTitle").textContent = title;
     $("modalBody").innerHTML = html;
     openDialog($("modal"), closeModal, $("modalBody").querySelector("button"));
@@ -4127,6 +4773,9 @@
 
   function closeModal() {
     if (SW.active) swClose();
+    RU = null;          // 關掉狀態還原視窗就清掉可調整狀態
+    const mb = $("modalBody");
+    if (mb && mb.classList) mb.classList.remove("ru-modal");
     S.histModalOpen = false;
     if (PV) {
       const main = $("pvMain");
@@ -4186,15 +4835,44 @@
     input.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   }
 
+  // 提示詞逐詞呈現：LoRA 觸發詞標出屬於哪一支 LoRA（來源旗標沿用第一階段既有的 entry.lora）。
+  // 這只是顯示層的說明，送進模型的文字仍然是乾淨的觸發詞本身。
+  function promptTokenView(composed) {
+    const items = (composed.result.effective || []).map(x => ({
+      token: x.token,
+      kind: x.kind,
+      lora: x.lora == null ? "" : String(x.lora)
+    }));
+    if (!items.length) return "";
+    const loraName = name => {
+      const it = (S.loras || []).find(x => x && x.name === name);
+      return (it && it.display) || name || "未標名 LoRA";
+    };
+    const chips = items.map(it => {
+      const isTrig = it.kind === "lora-trigger";
+      const label = isTrig ? it.lora : "";
+      return `<span class="ptok${isTrig ? " ptok-lora" : ""}">${esc(it.token)}${
+        isTrig ? `<i class="ptok-src" title="來自 LoRA：${esc(loraName(label))}">${esc(loraName(label))}</i>` : ""
+      }</span>`;
+    }).join("");
+    return `<div class="prompt-tokens">${chips}</div>`;
+  }
+
   function showPromptModal() {
     const composed = composeCurrentPrompt();
     const p = composed.result.pos;
     const neg = composed.result.neg;
     const loras = loraSnapshot(S.loras);
+    const conflicts = composed.result.conflicts || [];
+    const groups = composed.result.loraGroups || [];
+    const posLabel = composed.result.loraTriggerPos === "end" ? "最後" : "前面";
     openModal("完整提示詞", `
       <p class="meta" style="margin-bottom:8px">這就是真正送進模型的內容（正面 ${p.split(",").filter(x => x.trim()).length} 個標籤）。</p>
       ${loras.length ? `<p class="meta" style="margin-bottom:8px">角色 LoRA：${loras.map(l => esc(l.display) + " × " + l.strength.toFixed(2)).join("、")}</p>` : ""}
-      <div class="prompt-box">${p ? esc(p) : "（空的）"}</div>
+      ${groups.length ? `<p class="meta" style="margin-bottom:8px">LoRA 觸發詞位置：${posLabel}（${groups.map(g => esc((S.loras || []).find(x => x && x.name === g.name) ? ((S.loras || []).find(x => x.name === g.name).display || g.name) : g.name) + "：" + g.words.join("、")).join("；")}）</p>` : ""}
+      ${conflicts.length ? `<h3>生成前的提醒（只是提醒，不會擋生成）</h3><div class="prompt-box">${conflicts.map(c => esc(c.why)).join("<br>")}</div>` : ""}
+      ${p ? promptTokenView(composed) : ""}
+      <div class="prompt-box prompt-final">${p ? esc(p) : "（空的）"}</div>
       ${neg ? `<h3>負面提示詞</h3><div class="prompt-box">${esc(neg)}</div>` : ""}
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" data-close>關閉</button>
@@ -4242,7 +4920,113 @@
     S.loraMigrationResult = saved;
     if (!saved.ok) toast(saved.message, "err", 6500);
     renderLoraBackupNotice();
+    // 瀏覽器存檔成功後，同步一份到本機伺服器（fire-and-forget）。
+    // 瀏覽器資料不見時可由此還原；伺服器沒有回應也不影響本機操作。
+    if (saved.ok) loraSyncServer();
+    // LoRA 設定真的變了（觸發詞、權重、啟用狀態…）→ 通知外面。
+    // 智慧換角靠這個事件知道「目標 LoRA 變了」，預覽必須重新產生。
+    if (saved.ok) {
+      try { window.dispatchEvent(new CustomEvent("lora:change", { detail: { source: "save" } })); }
+      catch (e) { /* 沒有監聽者就算 */ }
+    }
     return saved.ok;
+  }
+
+  /* ── LoRA 設定的伺服器端副本 ──────────────────────────────
+     瀏覽器 localStorage 的 ui.loras 是唯一真相；這裡另存一份到本機伺服器
+     （DATA_DIR/lora_settings.json），當瀏覽器資料不見或被清掉時可一鍵還原。
+     完全 fire-and-forget：伺服器沒開、離線或失敗都不影響本機任何操作。 */
+  const LORA_SYNC = { pending: false, timer: null, serverFound: false, serverItems: null, checked: false, dismissed: false };
+
+  function loraSyncServer() {
+    try {
+      if (LORA_SYNC.pending) return;
+      LORA_SYNC.pending = true;
+      fetch("/api/lora-settings", {
+        method: "PUT", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-SimpleUI": "1" },
+        body: JSON.stringify({ items: loraSerialize(S.loras).items })
+      }).catch(() => { /* 伺服器沒開就算了，不影響本機 */ })
+        .finally(() => { LORA_SYNC.pending = false; });
+    } catch (e) { LORA_SYNC.pending = false; }
+  }
+
+  // 啟動自我檢查：localStorage 的 ui.loras 不存在或為空、而伺服器端有存檔
+  // → 在 LoRA 視窗顯示可忽略的提示與還原按鈕（不阻擋任何操作）。
+  function loraCheckServerBackup() {
+    fetch("/api/lora-settings", { cache: "no-store" })
+      .then(async r => {
+        if (!r.ok) return null;
+        const j = await r.json();
+        return (j && j.ok) ? j : null;
+      })
+      .then(j => {
+        if (!j) return;
+        LORA_SYNC.checked = true;
+        LORA_SYNC.serverFound = j.found === true;
+        LORA_SYNC.serverItems = Array.isArray(j.items) ? j.items : [];
+        // 本機有東西就不提示（避免騷擾）
+        const localHas = Array.isArray(S.loras) && S.loras.length > 0;
+        if (localHas || !LORA_SYNC.serverFound || !LORA_SYNC.serverItems.length) {
+          renderLoraRestoreNotice();
+          return;
+        }
+        renderLoraRestoreNotice();
+      })
+      .catch(() => { /* 離線就不提示 */ });
+  }
+
+  function renderLoraRestoreNotice() {
+    const box = $("loraRestoreNotice");
+    if (!box) return;
+    const show = LORA_SYNC.serverFound && !LORA_SYNC.dismissed &&
+      Array.isArray(S.loras) && S.loras.length === 0 &&
+      Array.isArray(LORA_SYNC.serverItems) && LORA_SYNC.serverItems.length > 0;
+    if (!show) { box.hidden = true; box.replaceChildren(); return; }
+    const n = LORA_SYNC.serverItems.length;
+    box.hidden = false;
+    box.innerHTML = `<div class="lora-backup-head">LoRA 設定似乎不見了</div>
+      <p>瀏覽器裡沒有 LoRA 設定，但本機伺服器還留著一份（${n} 個 LoRA，含作者建議觸發詞）。要還原嗎？</p>
+      <p class="lora-backup-actions">
+        <button type="button" class="btn btn-soft btn-sm" data-lora-restore="yes">還原 LoRA 設定</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-lora-restore="no">先不用</button>
+      </p>`;
+  }
+
+  // 還原前先備份目前 localStorage 內容（寫進既有備份鍵，不新增 ui.* 鍵）
+  async function loraRestoreFromServer() {
+    if (!Array.isArray(LORA_SYNC.serverItems) || !LORA_SYNC.serverItems.length) {
+      toast("伺服器端沒有可還原的 LoRA 設定。", "warn");
+      return;
+    }
+    const items = loraParseItems({ v: 2, items: LORA_SYNC.serverItems });
+    if (!items.length) { toast("伺服器端的 LoRA 設定無法解析，沒有覆蓋任何東西。", "err", 6500); return; }
+    // 先把目前 localStorage 的原始內容備份起來（既有備份鍵）
+    let currentRaw = null;
+    try { currentRaw = localStorage.getItem("ui.loras"); } catch (e) { currentRaw = null; }
+    if (currentRaw) {
+      try {
+        window.LoraMigration.writeRequests(localStorage, [{
+          reason: "quarantine", itemName: null,
+          payload: { kind: "raw-json", value: currentRaw },
+          note: "還原伺服器端 LoRA 設定前，自動備份原本的本機內容。"
+        }], items.length);
+      } catch (e) { /* 備份失敗不擋還原 */ }
+    }
+    const saved = window.LoraMigration.saveState(localStorage, { items: items }, loraSerialize);
+    if (!saved.ok) { toast(saved.message || "還原失敗，原本的資料沒有變動。", "err", 6500); return; }
+    S.loras = items;
+    S.loraMigrationResult = saved;
+    S.loraMigrationBlocked = false;
+    S.loraCiv = {};
+    if (LORA.active && !loraItem(LORA.active)) { LORA.active = null; LORA.editing = -1; }
+    LORA_SYNC.dismissed = true;
+    renderLoraRestoreNotice();
+    renderLoraBackupNotice();
+    renderLoraSelected();
+    renderLoraPick();
+    renderLoraTriggers();
+    toast("已從伺服器還原 LoRA 設定（含作者建議觸發詞）。", "ok", 4500);
   }
 
   function renderLoraBackupNotice() {
@@ -4326,7 +5110,122 @@
     return loraSub(name) || "根目錄";
   }
 
+  // 作者建議觸發詞清單「顯示全部／收起」：純介面狀態。
+  // 只放 sessionStorage（關掉分頁就消失），不進 LoRA 資料、不新增 ui.* localStorage 資料鍵。
+  const LORA_SUG_EXPAND_KEY = "loraSugExpanded";
+  function loraSugExpanded() {
+    try { return sessionStorage.getItem(LORA_SUG_EXPAND_KEY) === "1"; }
+    catch (e) { return false; }
+  }
+  function loraSugSetExpanded(v) {
+    try {
+      if (v) sessionStorage.setItem(LORA_SUG_EXPAND_KEY, "1");
+      else sessionStorage.removeItem(LORA_SUG_EXPAND_KEY);
+    } catch (e) { /* sessionStorage 不可用就只在本次頁面生效 */ }
+  }
+
+  // 重繪前存下捲動位置與焦點，重繪後還原。
+  // 勾選／取消勾選會整個重畫 #loraList：捲動容器被重建 → scrollTop 歸零（畫面一直跳），
+  // 剛點的那顆 checkbox 也失去焦點，連續勾選要重新找。
+  function loraCaptureView() {
+    const snap = { sug: [], outer: [], focus: null };
+    const box = $("loraList");
+    if (!box) return snap;
+    Array.prototype.forEach.call(box.querySelectorAll(".lora-sug-list"), (el, i) => {
+      snap.sug.push({ i: i, top: el.scrollTop });
+    });
+    // 外層捲動容器（右欄面板本身）也要留住位置，否則清單長度變化會把畫面拉回上方
+    let p = box.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      const st = window.getComputedStyle ? window.getComputedStyle(p) : null;
+      const oy = st ? st.overflowY : "";
+      if (oy === "auto" || oy === "scroll") snap.outer.push({ el: p, top: p.scrollTop });
+      p = p.parentElement;
+    }
+    const a = document.activeElement;
+    if (a && a.dataset && a.dataset.loraAct === "adopt-word") {
+      const row = a.closest ? a.closest(".lora-row") : null;
+      snap.focus = {
+        name: row ? (row.dataset.name || "") : "",
+        word: a.dataset.word || "",
+        checked: !!a.checked
+      };
+    }
+    return snap;
+  }
+
+  function loraRestoreView(snap) {
+    if (!snap) return;
+    const box = $("loraList");
+    if (box) {
+      const lists = box.querySelectorAll(".lora-sug-list");
+      snap.sug.forEach(s => {
+        const el = lists[s.i];
+        if (el) el.scrollTop = s.top;
+      });
+    }
+    snap.outer.forEach(o => {
+      if (o.el && o.el.isConnected !== false) o.el.scrollTop = o.top;
+    });
+    if (snap.focus && snap.focus.word) {
+      const q = v => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/"/g, '\\"');
+      const sel = '.lora-row[data-name="' + q(snap.focus.name) + '"] input[data-lora-act="adopt-word"][data-word="' + q(snap.focus.word) + '"]';
+      const el = document.querySelector(sel);
+      if (el) {
+        el.checked = snap.focus.checked;
+        try { el.focus({ preventScroll: true }); }
+        catch (e) { try { el.focus(); } catch (e2) { /* 忽略 */ } }
+      }
+    }
+  }
+
+  // 作者建議逐詞清單：每個詞都能單獨勾選加入「我的觸發詞」。
+  // 服裝／配件類的詞另外標示，讓使用人不會在不知情下多帶一整套衣服。
+  function loraRenderSuggestionList(it) {
+    const rows = loraAuthorWordRows(it);
+    if (!rows.length) return "";
+    const items = rows.map(r => {
+      const cat = triggerCategory(r.word);
+      const label = (LORA_SUG_TAG_LABEL[cat.id] || "其他") + (cat.detail ? "・" + cat.detail : "");
+      // 服裝／配件類要能一眼看出來：分類是 clothing，或語意屬性帶到服裝／配件
+      const cloth = cat.id === "clothing" || /服裝|配件/.test(cat.detail || "");
+      return `<label class="lora-sug-item${r.added ? " on" : ""}" title="${esc(r.word)}｜${esc(label)}${cloth ? "（服裝／配件類，勾了會影響角色穿著）" : ""}">
+            <input type="checkbox" data-lora-act="adopt-word" data-src="${r.src}" data-g="${r.gi}" data-word="${esc(r.word)}"${r.added ? " checked" : ""}>
+            <span class="lora-sug-w">${esc(r.word)}</span>
+            <span class="lora-sug-tag${cloth ? " cloth" : ""}">${esc(label)}</span>
+          </label>`;
+    }).join("");
+    const expanded = loraSugExpanded();
+    return `<div class="lora-sug">
+          <div class="lora-sug-head">作者建議觸發詞（勾選就加入「我的觸發詞」）<button type="button" class="lora-sug-expand" data-lora-act="toggle-sug" aria-expanded="${expanded ? "true" : "false"}">${expanded ? "收起" : "顯示全部"}</button></div>
+          <div class="lora-sug-list${expanded ? " expanded" : ""}">${items}</div>
+        </div>`;
+  }
+
+  // 我的觸發詞：每個詞標明是「我的」還是從作者建議來的，兩者不混在一起
+  function loraRenderMyTriggers(it) {
+    if (!it.triggers.length) return "";
+    const chips = it.triggers.map(t => {
+      const src = loraTriggerSourceLabel(it, t);
+      return `<span class="lora-sug-item static" title="${esc(t)}｜${esc(src)}">
+            <span class="lora-sug-w">${esc(t)}</span>
+            <span class="lora-sug-tag${src === "我的" ? "" : " from-author"}">${esc(src)}</span>
+          </span>`;
+    }).join("");
+    return `<div class="lora-sug">
+          <div class="lora-sug-head">我的觸發詞（${it.autoTrigger ? "會帶進提示詞" : "不會自動帶進提示詞"}${it.noTriggerNeeded ? " · 已確認不需要觸發詞" : ""}）</div>
+          <div class="lora-sug-list">${chips}</div>
+        </div>`;
+  }
+
   function renderLoraSelected() {
+    // 重繪前後保留捲動位置與焦點（否則勾選後畫面會跳回上方、勾選框也掉焦點）
+    const snap = loraCaptureView();
+    loraRenderSelectedInner();
+    loraRestoreView(snap);
+  }
+
+  function loraRenderSelectedInner() {
     const box = $("loraList");
     if (!box) return;
     const items = loraEnabled(S.loras);
@@ -4344,7 +5243,7 @@
         : it.noTriggerNeeded
           ? `<span class="lora-note">已確認不需要觸發詞</span>`
           : left > 0
-            ? `<span class="lora-note">還有 ${left} 個作者建議觸發詞未加入</span>`
+            ? `<span class="lora-note">還有 ${left} 個作者建議觸發詞未加入（勾選下面清單即可加入）</span>`
             : !it.triggers.length
               ? `<span class="lora-note">尚未確認觸發詞</span>`
               : `<span class="lora-note">${it.autoTrigger ? "觸發詞" : "觸發詞（不自動加入）"} ${it.triggers.length}</span>`;
@@ -4359,6 +5258,9 @@
           <input type="number" class="lora-num" min="${-LORA_LIMIT}" max="${LORA_LIMIT}" step="0.05" value="${esc(it.strength.toFixed(2))}" data-lora-act="strength-num" aria-label="${esc(it.display)} 權重數值">
         </div>
         ${note}
+        ${it.triggers.length ? `<span class="lora-note">觸發詞帶入：${esc(triggerCategorySummary(it.triggers))}（共 ${it.triggers.length} 個）</span>` : ""}
+        ${loraRenderMyTriggers(it)}
+        ${loraRenderSuggestionList(it)}
       </div>`;
     }).join("");
   }
@@ -4381,10 +5283,57 @@
 
   function loraOnListChange(e) {
     const act = e.target && e.target.dataset ? e.target.dataset.loraAct : "";
-    if (act === "strength" || act === "strength-num") loraSave();
+    if (act === "strength" || act === "strength-num") { loraSave(); return; }
+    if (act === "adopt-word") {
+      const cb = e.target;
+      const row = cb.closest ? cb.closest(".lora-row") : null;
+      const name = row ? row.dataset.name : "";
+      const word = cb.dataset.word || "";
+      if (!name || !word) return;
+      if (cb.checked) loraAdoptWord(name, word, cb.dataset.src, Number(cb.dataset.g));
+      else loraUnadoptWord(name, word);
+    }
+  }
+
+  // 勾選一個作者建議詞 → 加進「我的觸發詞」並記下來源
+  function loraAdoptWord(name, word, src, gi) {
+    const it = loraItem(name);
+    if (!it) return;
+    const plan = loraAddPlan(it.triggers, [word]);
+    if (!plan.added) {
+      toast(plan.room === 0
+        ? `我的觸發詞已滿（${LORA_MAX_TRIGGERS} 個），請先移除一些再加入`
+        : "這個詞已經在你的觸發詞裡", "warn");
+      return;
+    }
+    const records = loraAdoptionRecordsFor(it, [word], src, gi, "word");
+    S.loras = loraSet(S.loras, name, { triggers: plan.next, noTriggerNeeded: false, adoptionRecords: records });
+    loraSave();
+    renderLoraSelected(); renderLoraPick(); renderLoraTriggers();
+    toast("已加入觸發詞：" + word, "ok", 1800);
+  }
+
+  // 取消勾選 → 從「我的觸發詞」移除這個詞（作者建議仍保留，只是不帶入提示詞）
+  function loraUnadoptWord(name, word) {
+    const it = loraItem(name);
+    if (!it) return;
+    const key = loraNorm(word);
+    const next = loraCleanTriggerList(it.triggers).filter(t => loraNorm(t) !== key);
+    const records = (Array.isArray(it.adoptionRecords) ? it.adoptionRecords : []).filter(r => r && r.wordKey !== key);
+    S.loras = loraSet(S.loras, name, { triggers: next, adoptionRecords: records });
+    loraSave();
+    renderLoraSelected(); renderLoraPick(); renderLoraTriggers();
+    toast("已從我的觸發詞移除：" + word, "ok", 1800);
   }
 
   function loraOnListClick(e) {
+    // 「顯示全部／收起」：純介面狀態，切換後重畫清單（捲動位置會被還原）
+    const tog = e.target.closest('[data-lora-act="toggle-sug"]');
+    if (tog) {
+      loraSugSetExpanded(!loraSugExpanded());
+      renderLoraSelected();
+      return;
+    }
     const btn = e.target.closest('[data-lora-act="remove"]');
     if (!btn) return;
     const row = btn.closest(".lora-row");
@@ -4475,8 +5424,10 @@
     }
     renderLoraPick();
     renderLoraTriggers();
+    renderLoraRestoreNotice();
     openDialog($("loraModal"), closeLoraModal, $("loraSearch"));
     refreshLoraList(true);
+    loraCheckServerBackup();
   }
 
   function closeLoraModal() {
@@ -4623,16 +5574,14 @@
   // 只動 authorSuggestions.civitai；個人觸發詞、autoTrigger、Prompt 與既有審核流程都不碰。
   function cvSaveDownloadedAuthor(name, vid, author) {
     const cur = loraItem(name);
+    // 伺服器回空建議詞時（抓不到 trainedWords）不得覆蓋既有的非空建議詞
+    const civ = loraDownloadedAuthorState(cur ? cur.authorSuggestions.civitai : null, vid, author);
     S.loras = loraSet(S.loras, name, { authorSuggestions: {
       local: cur ? cur.authorSuggestions.local : { groups: [] },
-      civitai: {
-        versionId: vid,
-        groups: loraNormGroups(author && author.groups),
-        fetchedAt: Number(author && author.fetchedAt) || Date.now(),
-        fingerprint: String((author && author.fingerprint) || "")
-      }
+      civitai: civ
     }});
     loraSave();
+    return civ.groups.length > 0;
   }
 
   const CV_DL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -5201,6 +6150,7 @@
     const chips = it.triggers.length
       ? it.triggers.map((t, i) => `<span class="lora-trig-chip">
           <button type="button" data-lora-act="edit-trig" data-i="${i}" title="編輯">${esc(t)}</button>
+          <span style="font:10.5px/1.5 var(--font);color:var(--muted);padding:0 6px;border-left:1px solid var(--border)" title="這個觸發詞屬於哪一類">${esc(triggerCategoryTag(t))}</span>
           <button type="button" data-lora-act="del-trig" data-i="${i}" title="移除" aria-label="移除 ${esc(t)}">×</button>
         </span>`).join("")
       : `<p class="lora-empty">還沒有我的觸發詞。可以自己新增，或從下方建議詞加入。</p>`;
@@ -5243,9 +6193,12 @@
     const cv = author.civitai;
     const cs = S.loraCiv[it.name];
     const cvLoading = !!(cs && cs.state === "loading");
+    const cvKept = cv.groups.length > 0 && !cv.versionId;   // 取消連結後仍保留的建議詞
     let cvStatus;
     if (!cv.versionId) {
-      cvStatus = `<p class="lora-status">還沒選版本。把下面網址貼進來，按「讀取建議」即可。</p>`;
+      cvStatus = cvKept
+        ? `<p class="lora-status">已取消版本連結，作者建議觸發詞仍保留在本機（下方仍看得到、也還能加入）。要重新連到 Civitai，把網址貼進來按「讀取建議」即可。</p>`
+        : `<p class="lora-status">還沒選版本。把下面網址貼進來，按「讀取建議」即可。</p>`;
     } else {
       const bits = ["來源：Civitai", "已選版本：" + cv.versionId];
       if (cv.fetchedAt) bits.push("上次取得：" + new Date(cv.fetchedAt).toLocaleString());
@@ -5253,6 +6206,7 @@
       else if (cs && cs.state === "error") bits.push("取得失敗：" + cs.error + (cs.hadData ? "（仍顯示先前已取得的建議）" : ""));
       else if (cs && cs.changed) bits.push("作者建議已更新");
       else if (cs && cs.state === "ready" && !cv.groups.length) bits.push("這個版本沒有提供建議詞");
+      if (cs && cs.fromCache) bits.push("來源：本機快取（剛才連不上 Civitai）");
       if (cs && cs.warning) bits.push(cs.warning);
       cvStatus = `<p class="lora-status${cs && cs.state === "error" ? " bad" : ""}">${esc(bits.join(" · "))}</p>`;
     }
@@ -5269,9 +6223,9 @@
           <button type="button" class="btn btn-ghost btn-sm" data-lora-act="cv-link" ${cvLoading ? "disabled" : ""}>${cv.versionId ? "重新讀取" : "讀取建議"}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-lora-act="cv-unlink" ${cv.versionId ? "" : "disabled"}>取消版本連結</button>
         </div>
-        <p class="meta">取消版本連結只會移除作者建議來源，不會刪除你自己的觸發詞，也不影響生圖。</p>
+        <p class="meta">取消版本連結只會移除「版本連結」；作者建議觸發詞與你自己的觸發詞都會保留，也不影響生圖。</p>
         ${cvStatus}
-        ${cv.versionId ? loraRenderAuthorGroups(cv.groups, "civitai") +
+        ${(cv.versionId || cvKept) ? loraRenderAuthorGroups(cv.groups, "civitai") +
           (cv.groups.length
             ? `<button type="button" class="btn btn-ghost btn-sm" data-lora-act="use-cv">全部加入我的觸發詞</button>` : "") : ""}
       </section>`;
@@ -5294,6 +6248,8 @@
     }
     if (!m) loadLoraMeta(it.name);
     if (cv.versionId && !S.loraCiv[it.name]) loadCivMeta(it.name);
+    // 伺服器端有 Civitai 建議詞快取時優先採用（瀏覽器資料不見或網路不通也能拿回）
+    if (cv.versionId && !cv.groups.length) loraAdoptServerSuggestion(it.name, cv.versionId);
   }
 
   function loadLoraMeta(name) {
@@ -5315,6 +6271,46 @@
   }
 
   // 匿名公開端點：不帶 Bearer、不讀 API Key；失敗只更新暫時狀態，不清掉既有建議
+  // 伺服器端快取的作者建議詞：瀏覽器沒有或版本連結剛好重貼時，
+  // 直接採用伺服器那份（離線也能拿回建議詞）。
+  function loraAdoptServerSuggestion(name, versionId) {
+    if (!name || !versionId) return;
+    if (LORA_SYNC.civSuggestPending && LORA_SYNC.civSuggestPending[name]) return;
+    LORA_SYNC.civSuggestPending = LORA_SYNC.civSuggestPending || {};
+    LORA_SYNC.civSuggestPending[name] = true;
+    fetch("/api/civitai/suggestions?ids=" + encodeURIComponent(versionId), { cache: "no-store" })
+      .then(async r => {
+        if (!r.ok) return null;
+        const j = await r.json();
+        return (j && j.ok) ? j : null;
+      })
+      .then(j => {
+        const hit = j && j.suggestions && j.suggestions[String(versionId)];
+        if (!hit || !Array.isArray(hit.groups) || !hit.groups.length) return;
+        const cur = loraItem(name);
+        if (!cur) return;
+        const cv = cur.authorSuggestions.civitai;
+        // 只在目前沒有建議詞時補上；已有資料不覆蓋
+        if (cv.groups.length) return;
+        if (cv.versionId && cv.versionId !== versionId) return;
+        const groups = loraNormGroups(hit.groups);
+        if (!groups.length) return;
+        S.loras = loraSet(S.loras, name, { authorSuggestions: {
+          local: cur.authorSuggestions.local,
+          civitai: {
+            versionId: cv.versionId || versionId,
+            groups,
+            fetchedAt: Number(hit.fetchedAt) || Date.now(),
+            fingerprint: String(hit.fingerprint || "")
+          }
+        }});
+        loraSave();
+        if (LORA.active === name && !$("loraModal").hidden) renderLoraTriggers(true);
+      })
+      .catch(() => { /* 離線就維持原狀 */ })
+      .finally(() => { if (LORA_SYNC.civSuggestPending) delete LORA_SYNC.civSuggestPending[name]; });
+  }
+
   function loadCivMeta(name) {
     const it = loraItem(name);
     if (!it) return;
@@ -5333,7 +6329,8 @@
     S.loraCiv[name] = { state: "loading", hadData };
     // 立刻反映「讀取中」並禁用按鈕，避免使用者重複點擊 / 測試誤判為可重試
     if (LORA.active === name && !$("loraModal").hidden) renderLoraTriggers(true);
-    fetch("/api/civitai/version?id=" + encodeURIComponent(vid), { cache: "no-store" })
+    // offline=1：允許伺服器端在上游連不上時改回本機快取的建議詞
+    fetch("/api/civitai/version?id=" + encodeURIComponent(vid) + "&offline=1", { cache: "no-store" })
       .then(async r => {
         const j = await loraReadJSON(r);
         if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status));
@@ -5345,18 +6342,28 @@
         const cur = loraItem(name);
         if (!cur || cur.authorSuggestions.civitai.versionId !== vid) return;
         const v = j.version || {};
-        const groups = loraNormGroups(v.groups);
-        const fingerprint = String(v.fingerprint || "");
-        const fetchedAt = Number(v.fetchedAt) || Date.now();
-        const changed = !!cur.authorSuggestions.civitai.fingerprint &&
-          cur.authorSuggestions.civitai.fingerprint !== fingerprint;
+        const applied = loraApplyCivFetched(cur.authorSuggestions.civitai, {
+          versionId: vid,
+          groups: v.groups,
+          fingerprint: v.fingerprint,
+          fetchedAt: v.fetchedAt
+        });
+        const changed = applied.changed;
         // 只更新作者建議；個人 triggers / noTriggerNeeded / 本機建議完全不變
         S.loras = loraSet(S.loras, name, { authorSuggestions: {
           local: cur.authorSuggestions.local,
-          civitai: { versionId: vid, groups, fetchedAt, fingerprint }
+          civitai: applied.civitai
         }});
         loraSave();
-        S.loraCiv[name] = { state: "ready", changed, warning: v.warning || "", hadData: groups.length > 0 };
+        S.loraCiv[name] = {
+          state: "ready", changed,
+          warning: v.warning || "",
+          hadData: applied.civitai.groups.length > 0,
+          fromCache: v.fromCache === true
+        };
+        if (v.fromCache === true) {
+          toast("目前連不上 Civitai，這是先前的建議詞（存在本機伺服器）。", "warn", 4000);
+        }
       })
       .catch(e => {
         // 過期請求的失敗不可覆蓋新版本的狀態（成功路徑已有同樣檢查）
@@ -5364,6 +6371,10 @@
         const cur = loraItem(name);
         if (!cur || cur.authorSuggestions.civitai.versionId !== vid) return;
         S.loraCiv[name] = { state: "error", error: cvTranslate(e), hadData };
+        // 抓不到新的 → 原本的建議詞仍在，不做任何覆寫
+        if (hadData) {
+          toast("這次沒抓到新的建議詞，已保留原本的建議詞。", "warn", 4500);
+        }
       })
       .finally(() => {
         // 只清自己那筆進行中請求；過期請求不重繪、不覆蓋新操作的狀態
@@ -5382,7 +6393,35 @@
     return Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : null;
   }
 
-  function loraAddAuthorWords(name, words, label) {
+  // 找出某個詞出自哪一組作者建議（用來記錄 adoption 的來源）
+  function loraFindSuggestionGroup(item, word) {
+    const a = loraParseAuthor(item && item.authorSuggestions);
+    const key = loraNorm(word);
+    const lists = [["local", a.local.groups], ["civitai", a.civitai.groups]];
+    for (let s = 0; s < lists.length; s++) {
+      const groups = lists[s][1];
+      for (let gi = 0; gi < groups.length; gi++) {
+        if ((groups[gi] || []).some(w => loraNorm(w) === key)) return { src: lists[s][0], gi: gi };
+      }
+    }
+    return null;
+  }
+
+  // 記錄這批詞的來源（沿用第一階段既有的 adoptionRecords 格式）
+  function loraAdoptionRecordsFor(item, words, src, gi, via) {
+    const records = (Array.isArray(item && item.adoptionRecords) ? item.adoptionRecords : []).slice();
+    const before = new Set(loraCleanTriggerList(item && item.triggers).map(loraNorm));
+    loraCleanTriggerList(words).forEach(w => {
+      if (before.has(loraNorm(w))) return;
+      const loc = (src && Number.isInteger(gi)) ? { src: src, gi: gi } : loraFindSuggestionGroup(item, w);
+      if (!loc) return;
+      const rec = loraAdoptionRecord(item, loc.src, loc.gi, w, via || "word");
+      if (loraAdoptionRecordOk(rec)) records.push(rec);
+    });
+    return records;
+  }
+
+  function loraAddAuthorWords(name, words, label, src, gi, via) {
     const it = loraItem(name);
     if (!it) return;
     if (!loraCleanTriggerList(words).length) { toast("這個群組沒有可加入的詞", "warn"); return; }
@@ -5395,7 +6434,8 @@
     }
     S.loras = loraSet(S.loras, name, {
       triggers: plan.next,
-      noTriggerNeeded: false
+      noTriggerNeeded: false,
+      adoptionRecords: loraAdoptionRecordsFor(it, words, src, gi, via)
     });
     loraSave();
     renderLoraSelected();
@@ -5423,15 +6463,11 @@
     }
     cvInputs[it.name] = parsed ? input.value : (cvInputs[it.name] || String(id));
     const same = prev.versionId === id;
+    // 只換版本編號，原本的建議詞留著；等 loadCivMeta 真的抓到新的才覆寫。
+    // 貼到不同版本但抓取失敗時，舊建議詞不會消失。
     S.loras = loraSet(S.loras, it.name, { authorSuggestions: {
       local: it.authorSuggestions.local,
-      // 同一版本重新讀取：保留先前成功取得的建議，直到新資料回來
-      civitai: {
-        versionId: id,
-        groups: same ? prev.groups : [],
-        fetchedAt: same ? prev.fetchedAt : null,
-        fingerprint: same ? prev.fingerprint : null
-      }
+      civitai: loraLinkCivState(prev, id)
     }});
     loraSave();
     renderLoraSelected();
@@ -5584,6 +6620,7 @@
       loraAddAuthorWords(it.name, groups.reduce((a, g) => a.concat(g), []));
     } else if (act === "use-cv") {
       const groups = it.authorSuggestions.civitai.groups;
+      if (!groups.length) { toast("這個來源目前沒有建議詞", "warn"); return; }
       loraAddAuthorWords(it.name, groups.reduce((a, g) => a.concat(g), []), "Civitai");
     } else if (act === "add-group" || act === "add-word") {
       const src = t.dataset.src === "civitai" ? "civitai" : "local";
@@ -5604,9 +6641,12 @@
     } else if (act === "cv-link") {
       loraLinkCv();
     } else if (act === "cv-unlink") {
+      // 只取消「版本連結」（versionId）；作者建議觸發詞保留在本機，
+      // 以後重新貼上網址仍可沿用，不會因為按一次取消就整批消失。
+      const keptCount = it.authorSuggestions.civitai.groups.length;
       S.loras = loraSet(S.loras, it.name, { authorSuggestions: {
         local: it.authorSuggestions.local,
-        civitai: { versionId: null, groups: [], fetchedAt: null, fingerprint: null }
+        civitai: loraUnlinkCivState(it.authorSuggestions.civitai)
       }});
       delete S.loraCiv[it.name];
       delete cvInputs[it.name];
@@ -5617,7 +6657,9 @@
       loraSave();
       renderLoraSelected();
       renderLoraTriggers();
-      toast("已取消版本連結；你自己的觸發詞都還在", "ok", 3000);
+      toast(keptCount
+        ? "已取消版本連結；作者建議觸發詞仍保留在本機，你自己的觸發詞也都還在。"
+        : "已取消版本連結；你自己的觸發詞都還在", "ok", 3500);
     }
   }
 
@@ -5673,6 +6715,8 @@
     $("sizes").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.size === s.size));
     $("counts").querySelectorAll("button").forEach(b => b.classList.toggle("on", +b.dataset.n === s.n));
     $("q").checked = !!s.quality;
+    const lp = $("loraTriggerPos");
+    if (lp) lp.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.pos === loraTriggerPos()));
     $("neg").value = s.neg;
     $("steps").value = s.steps;
     $("cfg").value = s.cfg;
@@ -5694,6 +6738,12 @@
   }
 
   // 種子：空白或非數字一律視為 -1（每次隨機），避免 Number("") 變成 0 而悄悄鎖死
+  // LoRA 觸發詞位置：只認 "end"，其他一律當成 "front"（預設）。
+  // 舊的 ui.settings 沒有這個欄位時視為 "front"。
+  function loraTriggerPos() {
+    return S.settings.loraTriggerPos === "end" ? "end" : "front";
+  }
+
   function readSeed() {
     const v = String($("seed").value == null ? "" : $("seed").value).trim();
     if (v === "") return -1;
@@ -6285,6 +7335,17 @@
       persistSettings();
       syncGo();
     };
+    const ltp = $("loraTriggerPos");
+    if (ltp) ltp.onclick = e => {
+      const b = e.target.closest("button[data-pos]");
+      if (!b) return;
+      S.settings.loraTriggerPos = b.dataset.pos === "end" ? "end" : "front";
+      applySettings();
+      persistSettings();
+      toast(S.settings.loraTriggerPos === "end"
+        ? "LoRA 觸發詞會排在提示詞最後面"
+        : "LoRA 觸發詞會排在品質詞後面、標籤前面", "ok");
+    };
     ["neg", "steps", "cfg", "seed"].forEach(id => {
       $(id).addEventListener("change", persistSettings);
     });
@@ -6358,6 +7419,13 @@
     $("loraTrigPanel").addEventListener("click", loraOnTriggersClick);
     $("loraTrigPanel").addEventListener("change", loraOnTriggersChange);
     $("loraTrigPanel").addEventListener("keydown", loraOnTriggersKey);
+    $("loraRestoreNotice").addEventListener("click", e => {
+      const yes = e.target.closest("[data-lora-restore]");
+      if (!yes) return;
+      if (yes.dataset.loraRestore === "yes") { loraRestoreFromServer(); return; }
+      LORA_SYNC.dismissed = true;
+      renderLoraRestoreNotice();
+    });
     $("loraBackupNotice").addEventListener("click", e => {
       const restore = e.target.closest("[data-backup-restore]");
       if (restore) { confirmLoraBackup(restore.dataset.backupRestore, true); return; }
@@ -6602,8 +7670,15 @@
     $("modalBody").addEventListener("click", swOnClick);
     $("modalBody").addEventListener("change", swOnChange);
     $("modalBody").addEventListener("input", swOnInput);
-    window.addEventListener("tags:change", () => { if (SW.active && !SW.applying) swMarkStale(); });
-    $("pos").addEventListener("input", () => { if (SW.active && !SW.applying) swMarkStale(); });
+    // 標籤事件只當「可能變了」的提醒：真正的判定由指紋比對決定，
+    // 因此單純重畫（收藏、學習標籤、跨分頁同步…）不會讓有效的預覽失效。
+    window.addEventListener("tags:change", (e) => {
+      if (!SW.active || SW.applying) return;
+      swCheckStale((e && e.detail && e.detail.reason) || "render");
+    });
+    $("pos").addEventListener("input", () => { if (SW.active && !SW.applying) swCheckStale("pos"); });
+    // 目標 LoRA 的設定變了（觸發詞、權重、啟用狀態…）→ 預覽依賴的資料變了。
+    window.addEventListener("lora:change", () => { if (SW.active && !SW.applying) swCheckStale("lora"); });
 
     // 進階設定：行內收合，記住展開狀態
     const advBox = $("advBox");
@@ -6614,6 +7689,9 @@
       if (window.Tags && typeof window.Tags.refresh === "function") window.Tags.refresh();
     });
     renderLoraBackupNotice();
+    renderLoraRestoreNotice();
+    // 啟動自我檢查：瀏覽器沒有 LoRA 設定、但伺服器端有存檔 → 顯示可忽略的還原提示
+    loraCheckServerBackup();
     const startupBackups = window.LoraMigration.parseBackup(localStorage);
     if (startupBackups.error) toast(startupBackups.error.message, "err", 6500);
     else {

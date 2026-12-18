@@ -1,0 +1,57 @@
+{
+  "steps": [
+    {
+      "step": "real-loras",
+      "loras": [
+        "Amora.safetensors",
+        "KosekiBijouIL.safetensors"
+      ]
+    },
+    {
+      "step": "history",
+      "thumbs": 30
+    },
+    {
+      "step": "sw-open",
+      "hasSelect": true
+    },
+    {
+      "step": "plan-1",
+      "r": "clicked"
+    },
+    {
+      "step": "after-plan-1",
+      "state": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true,
+        "errlog": [],
+        "evlog": []
+      }
+    },
+    {
+      "step": "plan-2",
+      "r": "clicked"
+    },
+    {
+      "step": "after-plan-2",
+      "state": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true,
+        "errlog": [],
+        "evlog": []
+      }
+    },
+    {
+      "step": "after-apply-click",
+      "state": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true,
+        "errlog": [],
+        "evlog": []
+      }
+    }
+  ]
+}

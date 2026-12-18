@@ -32,7 +32,8 @@ test("1 面板分區：個人詞、檔案建議、Civitai 建議各自獨立", (
   assert.match(app, /跟你下載的檔案相同的版本/);
   assert.match(app, /網址長這樣：https:\/\/civitai\.com\/models\//);
   assert.match(app, /取消版本連結/);
-  assert.match(app, /不會刪除你自己的觸發詞，也不影響生圖/);
+  // 2026-12-18：文案改為明確說明「作者建議觸發詞也保留」
+  assert.match(app, /作者建議觸發詞與你自己的觸發詞都會保留，也不影響生圖/);
   assert.match(app, /貼上版本頁面網址（也可以只貼數字）/);
   assert.match(app, /全部加入我的觸發詞/);
   assert.match(app, /這個模型不需要觸發詞/);
@@ -136,8 +137,10 @@ test("10 Civitai UX：保留輸入、失敗重試、避免重複請求、保留�
   assert.match(link, /cvInputs\[it\.name\]/, "重新繪製後要保留網址輸入");
   assert.match(link, /state === "loading"\) return/, "讀取中不可再送出請求");
   assert.match(link, /const id = parsed \|\| \(!raw \? prev\.versionId : null\)/, "空白輸入才用已選版本重試；錯誤輸入要提示");
-  assert.match(link, /groups: same \? prev\.groups : \[\]/, "同版本更新不可先清空舊建議");
-  assert.match(link, /fingerprint: same \? prev\.fingerprint : null/);
+  // 2026-12-18：改成「成功取得才覆寫」——任何情況都不得預先清空舊建議
+  assert.match(link, /loraLinkCivState\(prev, id\)/, "連結時只換版本編號、保留舊建議詞");
+  assert.doesNotMatch(link, /groups: same \? prev\.groups : \[\]/,
+    "不可再出現『不同版本就先清空舊建議』的寫法");
   const load = between(app, "function loadCivMeta", "function loraParseCvId");
   assert.match(load, /hadData = it\.authorSuggestions\.civitai\.groups\.length > 0/);
   assert.match(load, /state: "loading", hadData \};[\s\S]*?renderLoraTriggers\(true\)/, "讀取中要立刻反映在畫面上");

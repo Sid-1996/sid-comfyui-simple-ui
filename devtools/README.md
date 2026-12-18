@@ -36,6 +36,7 @@
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
 | `history_reuse_test.mjs` | 文字／完整還原分流、確認流程、snapshot 與生成整合；用假 localStorage | `node devtools/history_reuse_test.mjs` | 純資料 + stub storage；無服務 |
+| `history_reuse_adjust_test.mjs` | 歷史「狀態還原」可調整版：逐項勾選標籤、Negative／LoRA／補充描述三種模式、預設狀態與舊「全有或全無」一致、缺資料仍擋下 | `node devtools/history_reuse_adjust_test.mjs` | 純資料 + stub storage；無服務 |
 | `category_apply_test.mjs` | 分類套用 planner 純資料（搭配真正的 `tag_categories.js`） | `node devtools/category_apply_test.mjs` | 不開瀏覽器、不連 ComfyUI |
 | `category_apply_ui_test.mjs` | 分類套用 UI 層：渲染、事件、XSS 轉義、單次提交、不碰 neg／設定 | `node devtools/category_apply_ui_test.mjs` | 極小 DOM stub；無瀏覽器、無服務 |
 | `history_db_test.py` | 歷史資料庫核心：ingest／分頁／排序／軟刪除／root 授權／安全邊界 | `python devtools/history_db_test.py` | 暫存目錄 + 獨立 SQLite；不碰正式 DB |
@@ -54,6 +55,7 @@
 | `lora_migration_test.mjs` | v1→v2 交易、backup/quarantine/retry、M1–M8 非物件列原始 JSON 保全 | `node devtools/lora_migration_test.mjs` | `vm` + 假 storage/crypto；無服務 |
 | `lora_core_test.mjs` | LoRA 正規化、權重、Trigger Words 清理、snapshot、Workflow 串接（含 0/1/多 LoRA） | `node devtools/lora_core_test.mjs` | 從 `app.js` 抽 `LORA_CORE` 區段；無瀏覽器、無 ComfyUI |
 | `lora_trigger_words_ui_test.mjs` | Trigger Words／作者建議 UX 的原始碼契約檢查（`app.js`、`app.css`、`server.py`） | `node devtools/lora_trigger_words_ui_test.mjs` | 靜態檢查；無瀏覽器、無服務 |
+| `lora_trigger_position_test.mjs` | LoRA 觸發詞排序與位置設定：預設「前面」順序（品質詞→觸發詞→標籤→自由文字）、切「最後」完全回到舊版順序、兩模式詞集合相同、`loraGroups` 與 `entry.lora` 來源旗標、觸發詞區段連續、同名標籤仍勝出、`autoTrigger=false` 不注入；附 `app.js`／`index.html` 靜態契約（預設 front、只認 end、設定控件存在） | `node devtools/lora_trigger_position_test.mjs` | 純 `vm` 載入 `prompt_core.js`；無瀏覽器、無服務、無 GPU |
 
 ## 5. Civitai Explorer／Personal API Key 測試
 
@@ -120,9 +122,12 @@
 | `phase1_capture.mjs` | 1920×1080 截圖與三欄版面量測 | `node devtools/phase1_capture.mjs` | **連正式 7860** + 獨立 profile（CDP 9555）；只量版面 |
 | `phase1_generate.mjs` | 生成中／結果／燈箱的版面驗證 | `node devtools/phase1_generate.mjs` | **連正式 7860** + 獨立 profile（CDP 9444）；**會真實生成（GPU）** |
 | `phase11_tagname_test.mjs` | 已選標籤中文名稱一致性 | `node devtools/phase11_tagname_test.mjs` | **連正式 7860** + 獨立 profile；不生成 |
+| `phase1_ui_polish_test.mjs` | 介面修補驗收：①分類首字徽章與名稱不黏字、②底列權重調解收合（點晶片本體或「⋯」都可展開／收起、同一時間只展開一顆、展開中看得出來、不會誤刪標籤、Enter／Space 可操作、拖曳排序仍可用）、③分類／群組／底列計數口徑分明、長標籤有省略號與 tooltip、④LoRA 作者建議觸發詞逐詞勾選（含服裝／配件標示、adoption 記錄與存檔來回相容） | `node devtools/phase1_ui_polish_test.mjs` | **連正式 7860** + 獨立 headless Chrome profile（自己的 localStorage）；不碰使用者資料、不生成圖片 |
 | `tag_stats_test.js` | **頁面內測試**：統計/收藏/正規化/跨分頁，生成用 mock fetch | 在頁面 main world 載入後呼叫 `window.__tagStatsTests.unit()`（或由 `tag_stats_runner.mjs` 驅動） | 需頁面；結束會還原所有 key 與 `#pos`；無 GPU |
 | `cross_tab_sync_test.js` | **頁面內測試**：storage event 跨分頁同步、避免寫入迴圈 | 在頁面 main world 載入後呼叫 `window.__syncTests.unit()` 等 | 需頁面；結束還原 localStorage；無 GPU |
 | `history_search_e2e_test.mjs` | 歷史庫搜尋 UI 端對端：搜尋／Enter／清除／無結果提示／點擊開燈箱／一般與搜尋的「載入更多」／一屏不捲動 | `node devtools/history_search_e2e_test.mjs` | **自起隔離環境**：隨機 Port 的 server.py + 暫存 SQLite + 暫存輸出資料夾 + 合成 PNG + 獨立 headless Chrome profile；不碰正式 7860/8188、不碰使用者 Chrome、無 GPU |
+| `lora_sug_scroll_test.mjs` | 作者建議觸發詞清單的操作手感：勾選／取消勾選後捲動位置不跳、焦點留在同一顆詞且勾選狀態正確、personalTriggers／adoptionRecords 同步增刪、「顯示全部／收起」展開後不限制高度且狀態只放 sessionStorage（不改 LoRA 資料、不新增 localStorage 鍵） | `node devtools/lora_sug_scroll_test.mjs` | **連正式 7860** + 獨立 headless Chrome profile（走 `cdp_lib.mjs` 臨時 profile）；不碰使用者 Chrome、不生成圖片、無 GPU |
+| `lora_trigger_pos_browser_test.mjs` | LoRA 觸發詞位置設定的瀏覽器實測：seed `ui.loras`／`sel`／`ui.extra` 後 reload，驗證位置控件存在且預設 front、完整提示詞實際順序、觸發詞在 effective 的索引與連續區段、逐詞 `.ptok-src` 標示屬哪支 LoRA、切「最後」後觸發詞移到尾端、設定寫入 `ui.settings`、Console 0 錯誤、頁面不垂直／水平捲動；輸出截圖 `reports/lora_trigger_pos_front.png` | `node devtools/lora_trigger_pos_browser_test.mjs` | **連正式 7860** + 獨立 headless Chrome profile（自己的 localStorage，走 `cdp_lib.mjs` 臨時 profile）；不碰使用者 Chrome、不生成圖片、無 GPU |
 
 > `?v=N` 網址參數只是快取保險；`server.py` 對 `.html/.css/.js/.json` 送 `Cache-Control: no-store`，重新載入就會拿到最新檔案。
 
@@ -136,13 +141,16 @@
 | `smart_swap_ui_test.mjs` | 智慧換角 UI：安全套用交易（準備→寫入→讀回驗證→失敗則回復）、讀取失敗必須在寫入前中止、回復後四個 key 都要讀回驗證、指紋以 planner 實際有效輸入為基準、白話版面與自動帶入角色名 | `node devtools/smart_swap_ui_test.mjs` | 從 `app.js` 抽區段 + stub DOM／localStorage（含讀取故障注入）；無瀏覽器、無服務 |
 | `tags_selection_api_test.mjs` | 真實 `tags.js` 的最小範圍選取 API：`selectionRaw`（可分辨讀取失敗與 key 不存在）／`replaceSelection`／`restoreSelectionRaw` 只動 `sel`、不碰其他偏好、寫入失敗不動記憶體 | `node devtools/tags_selection_api_test.mjs` | 載入真實 `tags.js` + stub DOM／storage；無瀏覽器、無服務 |
 | `tag_semantics_test.mjs` | 標籤語意基礎：canonical／alias 對應、同 slot 互斥、不同 slot 不互斥、未知詞回 unknown、來源權限（含 `sourcePolicy()` 回傳值不可修改）、不修改輸入、與 `TagCategories` 並存不改既有行為 | `node devtools/tag_semantics_test.mjs` | 純 `vm` 載入 `tag_semantics.js` + `tag_categories.js`；無瀏覽器、無服務 |
+| `smart_swap_stale_test.mjs` | 智慧換角「預覽被誤判為過期」：資料沒變時重複按「產生預覽」不會變 stale、確認套用鈕一直可按；**只是重畫畫面（`tags:change`）不得讓預覽失效**；資料真的變了（已選標籤／補充描述／目標 LoRA）時舊預覽必須失效；端到端「產生預覽 → 確認套用 → 套用成功」且寫入結果符合預覽 | `node devtools/smart_swap_stale_test.mjs` | 隔離 headless Chrome（tmpdir 隨機 profile）+ mock `/api/loras`、`/api/history`；只寫自己的 profile，不碰使用者資料、不生圖、不碰 GPU |
+| `sw_stale_realdata_check.mjs` | 用**真實** `/api/loras` 與真實歷史資料跑一次智慧換角端到端（產生預覽 → 純重畫不失效 → 確認套用 → 套用成功），作為人工驗收前的現況紀錄 | `node devtools/sw_stale_realdata_check.mjs` | 隔離 headless profile；讀真實 API（唯讀），寫入只落在自己的 profile |
 
 > 這四支都不寫正式 localStorage、不連 7860／8188、不碰 GPU。實際「確認套用」的真實瀏覽器驗收請見 `reports/smart-character-swap-browser-acceptance-*.md`。
+> `smart_swap_stale_test.mjs` 與 `sw_stale_realdata_check.mjs` 需要本機 7860 服務在跑（唯讀），但資料完全隔離。
 
 ## 紀錄與產物
 
 - `phase1_final_review/_*.json`、`wd14_review/*.json`、`reports/_tag_stats_test_report.json`：進版控的量測原始資料（純文字）。
-- `phase1_final_review/*.png`、`wd14_review/*.png`、`phase1_ui_review.pdf`：驗收截圖／PDF，規則寫在根目錄 `.gitignore`，不進版控，可由腳本重新產生。
+- `phase1_final_review/*.png`、`wd14_review/*.png`、`phase1_ui_review.pdf`、`reports/lora_trigger_pos_front.png`、`reports/lora_sug_expanded.png`：驗收截圖／PDF，規則寫在根目錄 `.gitignore`，不進版控，可由腳本重新產生。
 - `reports/`：歷史報告，見 [`reports/README.md`](reports/README.md)。報告內的 HEAD、Git status、測試數字都是**當時快照**，不是目前狀態。
 
 ## 不進版控的本機資料

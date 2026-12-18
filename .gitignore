@@ -30,3 +30,6 @@ devtools/wd14_review/*.png
 devtools/phase1_ui_review.pdf
 # 驗收截圖同樣是執行產物，不進版控
 devtools/reports/screenshots/
+
+# 證據截圖含個人使用畫面，不進公開倉庫
+devtools/reports/*.png

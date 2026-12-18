@@ -205,6 +205,13 @@
           </div>
           <div id="loraList" class="lora-list"></div>
           <div id="loraBackupNotice" class="lora-backup-notice" role="status" aria-live="polite" hidden></div>
+          <div class="lora-pos-row">
+            <span class="lora-pos-label">觸發詞位置</span>
+            <div id="loraTriggerPos" class="seg seg-sm" role="group" aria-label="LoRA 觸發詞放在提示詞的位置">
+              <button type="button" data-pos="front" class="on">前面</button>
+              <button type="button" data-pos="end">最後</button>
+            </div>
+          </div>
         </div>
 
         <label class="switch-row">
@@ -437,6 +444,7 @@
       <button id="loraClose" class="btn btn-ghost btn-icon" type="button" aria-label="關閉">✕</button>
     </div>
     <div class="modal-body">
+      <div id="loraRestoreNotice" class="lora-backup-notice" role="status" aria-live="polite" hidden></div>
       <div class="lora-search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>
         <input id="loraSearch" type="search" placeholder="搜尋本機 LoRA" autocomplete="off" aria-label="搜尋本機 LoRA">

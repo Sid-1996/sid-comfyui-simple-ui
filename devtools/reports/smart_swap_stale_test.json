@@ -1,0 +1,85 @@
+{
+  "steps": [
+    {
+      "step": "plan-1",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": false,
+        "applyDisabled": false,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "plan-repeat",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": false,
+        "applyDisabled": false,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "pure-render",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": false,
+        "applyDisabled": false,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "change-pos",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": true,
+        "applyDisabled": true,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "replan",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": false,
+        "applyDisabled": false,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "change-sel",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": true,
+        "applyDisabled": true,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "change-lora",
+      "added": "clicked",
+      "s": {
+        "hasPlan": true,
+        "staleWarning": true,
+        "applyDisabled": true,
+        "modalOpen": true
+      }
+    },
+    {
+      "step": "apply",
+      "before": {
+        "selText": "1girl, black hair, school uniform, running, swprobe",
+        "extra": "目前的補充描述",
+        "loras": "{\"v\":2,\"items\":[{\"name\":\"swstale_test.safetensors\",\"display\":\"SwStaleTest\",\"strength\":0.8,\"personalTriggers\":[\"swprobe\"],\"autoTrigger\":true,\"enabled\":false,\"authorSuggestions\":{\"local\":{\"groups\":[[\"swprobe\",\"blonde hair\"]]},\"civitai\":{\"versionId\":null,\"groups\":[],\"fetchedAt\":0,\"fingerprint\":\"\"}},\"adoptionRecords\":[]}]}"
+      },
+      "after": {
+        "sel": "[{\"t\":\"1girl\",\"w\":1},{\"t\":\"black hair\",\"w\":1},{\"t\":\"school uniform\",\"w\":1},{\"t\":\"running\",\"w\":1},{\"t\":\"swprobe\",\"w\":1}]",
+        "extra": "目前的補充描述",
+        "loras": "{\"v\":2,\"items\":[{\"name\":\"swstale_test.safetensors\",\"display\":\"SwStaleTest\",\"strength\":0.8,\"personalTriggers\":[\"swprobe\"],\"adoptionRecords\":[],\"autoTrigger\":true,\"enabled\":true,\"authorSuggestions\":{\"local\":{\"groups\":[[\"swprobe\",\"blonde hair\"]]},\"civitai\":{\"versionId\":null,\"groups\":[],\"fetchedAt\":null,\"fingerprint\":\"\"}},\"noTriggerNeeded\":false}]}",
+        "modalHidden": true,
+        "toast": "已套用換角：替換 1、新增 1；補充描述已按你選的來源寫入"
+      }
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": []
+}

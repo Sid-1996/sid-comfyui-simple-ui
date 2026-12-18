@@ -18,9 +18,10 @@ const snapshot = body(app, "function snapshotNow()", "// ── 生成診斷紀�
 const composeCurrent = body(app, "function composeCurrentPrompt(selected)", "// 生成前取");
 const preview = body(app, "function showPromptModal()", "/* ── 角色 LoRA");
 const historyText = body(app, "function reuseTextPrompt(it)", "/* ==== CATEGORY_APPLY_PLANNER_START");
-const historyPlan = body(app, "function buildReusePlan(it)", "function commitReuse(plan)");
+// 2026-12-18：commitReuse 已改成 (plan, st)，標記同步更新
+const historyPlan = body(app, "function buildReusePlan(it)", "function commitReuse(");
 const positivePlan = body(app, "function buildPositiveReusePlan(item)", "function reuseDiffList(entries, empty)");
-const positivePreview = body(app, "function positiveReusePreview(plan)", "function commitReuse(plan)");
+const positivePreview = body(app, "function positiveReusePreview(plan)", "function commitReuse(");
 const reverseApply = body(app, "function rvApply()", "function openReverse()");
 const reversePlan = body(app, "function rvBuildApplyPlan(", "function rvResetResult()");
 

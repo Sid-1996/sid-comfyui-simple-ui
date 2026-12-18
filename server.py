@@ -127,6 +127,16 @@ _HISTORY_BACKUP_DIR, _ = _parse_dir_override(
     os.environ.get("SIMPLE_UI_HISTORY_BACKUP_DIR", ""), "SIMPLE_UI_HISTORY_BACKUP_DIR")
 HISTORY_BACKUP_DIR = _HISTORY_BACKUP_DIR or os.path.join(DATA_DIR, "history_backups")
 
+# ── 本機落地存檔（都在 DATA_DIR 底下，不新增 ui.* localStorage 鍵）────
+# lora_settings.json：瀏覽器 ui.loras 的整份副本（含作者建議觸發詞）。
+#   瀏覽器資料不見時，前端可由此還原；previous 保留一份上一版當保險。
+# civitai_suggestions.json：versionId → 作者建議詞（groups/fingerprint）。
+#   讓瀏覽器資料不見或當下網路不通時，仍能從伺服器端還原作者建議詞。
+LORA_SETTINGS_FILE = "lora_settings.json"
+CIVITAI_SUGGESTIONS_FILE = "civitai_suggestions.json"
+LORA_SETTINGS_MAX_BYTES = 4 * 1024 * 1024
+CIVITAI_SUGGESTIONS_MAX_ENTRIES = 500
+
 
 # ── Civitai Personal API Key：Windows DPAPI（CurrentUser）──────────────
 # 只保護「靜態資料」：不能抵禦同一 Windows 使用者權限下的惡意程式。
@@ -1233,6 +1243,93 @@ def _civitai_version_groups(trained):
     return groups, ""
 
 
+# ── 本機落地存檔：讀寫一律原子寫入，壞檔不影響服務 ────────────────
+def _data_file_path(name):
+    return os.path.join(DATA_DIR, name)
+
+
+def _read_json_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _write_json_file(path, obj):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except Exception:
+        return False
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def load_lora_settings():
+    """回伺服器端保存的 LoRA 設定；沒有或壞掉都回 None。"""
+    data = _read_json_file(_data_file_path(LORA_SETTINGS_FILE))
+    if not isinstance(data, dict):
+        return None
+    items = data.get("items")
+    if not isinstance(items, list):
+        return None
+    return data
+
+
+def save_lora_settings(items, previous_items=None):
+    """把整份 LoRA 設定落地到 DATA_DIR；回 (ok, savedAt)。"""
+    payload = {
+        "v": 2,
+        "savedAt": int(time.time() * 1000),
+        "items": items if isinstance(items, list) else [],
+    }
+    if isinstance(previous_items, list):
+        payload["previous"] = {
+            "savedAt": int(time.time() * 1000),
+            "items": previous_items,
+        }
+    ok = _write_json_file(_data_file_path(LORA_SETTINGS_FILE), payload)
+    return ok, payload["savedAt"]
+
+
+def load_civitai_suggestions():
+    """回伺服器端保存的 Civitai 建議詞快取（versionId → 建議詞）。"""
+    data = _read_json_file(_data_file_path(CIVITAI_SUGGESTIONS_FILE))
+    if not isinstance(data, dict):
+        return {}
+    items = data.get("items")
+    return items if isinstance(items, dict) else {}
+
+
+def save_civitai_suggestion(version_id, groups, fingerprint, fetched_at=None):
+    """把某個版本的作者建議詞寫進伺服器端快取；空建議詞不寫入。"""
+    if not isinstance(groups, list) or not groups:
+        return False
+    cache = load_civitai_suggestions()
+    entry = {
+        "groups": groups,
+        "fingerprint": str(fingerprint or ""),
+        "fetchedAt": int(fetched_at or time.time() * 1000),
+    }
+    cache[str(int(version_id))] = entry
+    # 只留最近寫入的若干筆，避免檔案無限成長
+    if len(cache) > CIVITAI_SUGGESTIONS_MAX_ENTRIES:
+        trimmed = sorted(cache.items(), key=lambda kv: kv[1].get("fetchedAt", 0))
+        cache = dict(trimmed[-CIVITAI_SUGGESTIONS_MAX_ENTRIES:])
+    return _write_json_file(_data_file_path(CIVITAI_SUGGESTIONS_FILE),
+                            {"v": 1, "items": cache})
+
+
 def _civitai_version_fingerprint(version_id, groups):
     """下載與手動取得建議詞共用同一個 fingerprint 演算法。"""
     src = json.dumps([version_id, groups], ensure_ascii=False, separators=(",", ":"))
@@ -1281,7 +1378,29 @@ def civitai_version_meta(version_id):
     with _gen_lock:
         if _civitai_gen.get(version_id) == gen:
             _cache_set(key, info, ttl=300)
+    # 落地到 DATA_DIR：瀏覽器資料不見或網路不通時，仍能還原作者建議詞
+    save_civitai_suggestion(version_id, groups, info["fingerprint"], info["fetchedAt"])
     return info, "", None
+
+
+def civitai_suggestion_cached(version_id):
+    """回伺服器端快取的某版本建議詞；沒有回 None。"""
+    try:
+        vid = int(version_id)
+    except (TypeError, ValueError):
+        return None
+    hit = load_civitai_suggestions().get(str(vid))
+    if not isinstance(hit, dict):
+        return None
+    groups = hit.get("groups")
+    if not isinstance(groups, list) or not groups:
+        return None
+    return {
+        "id": vid,
+        "groups": groups,
+        "fingerprint": str(hit.get("fingerprint") or ""),
+        "fetchedAt": int(hit.get("fetchedAt") or 0),
+    }
 
 
 # ── LoRA 一鍵下載：後端重新驗證 metadata、live roots、檔案完整性後才安裝 ──
@@ -1417,11 +1536,15 @@ def civitai_download_meta(version_id):
                 api_file and api_file[0] != str(file_id)):
             return None, "METADATA_MISMATCH", None
     groups, warning = _civitai_version_groups(obj.get("trainedWords"))
+    fingerprint = _civitai_version_fingerprint(version_id, groups)
+    fetched_at = int(time.time() * 1000)
+    # 下載安裝時取得的建議詞同樣落地，離線也能還原
+    save_civitai_suggestion(version_id, groups, fingerprint, fetched_at)
     return {
         "versionId": version_id, "fileId": file_id, "name": name, "size": expected,
         "sha256": sha, "url": url, "groups": groups,
-        "fingerprint": _civitai_version_fingerprint(version_id, groups),
-        "fetchedAt": int(time.time() * 1000), "warning": warning,
+        "fingerprint": fingerprint,
+        "fetchedAt": fetched_at, "warning": warning,
     }, "", None
 
 
@@ -2622,6 +2745,10 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._civitai_search()
         if self.path.split("?", 1)[0] == "/api/civitai/version":
             return self._civitai_version()
+        if self.path.split("?", 1)[0] == "/api/civitai/suggestions":
+            return self._civitai_suggestions()
+        if self.path.split("?", 1)[0] == "/api/lora-settings":
+            return self._lora_settings_get()
         if self.path.split("?", 1)[0] == "/api/civitai/key/status":
             return self._civitai_key_status()
         if self.path == "/api/check":
@@ -2686,6 +2813,12 @@ class H(http.server.BaseHTTPRequestHandler):
         pg = self.path.split("?", 1)[0]
         if pg == "/api/history" or pg.startswith("/api/history/"):
             return self._history_route_post(pg)
+        return self._json(404, {"error": "not found"})
+
+    # ── PUT：伺服器端落地 LoRA 設定（只接受同源請求）────────────
+    def do_PUT(self):
+        if self.path.split("?", 1)[0] == "/api/lora-settings":
+            return self._lora_settings_put()
         return self._json(404, {"error": "not found"})
 
     # ── 由介面設定輸出資料夾（只接受同源請求）──────────────────
@@ -2871,6 +3004,73 @@ class H(http.server.BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "items": items,
                                 "nextCursor": nxt, "count": len(items)})
 
+    # ── LoRA 設定的伺服器端落地（GET/PUT）──────────────────────
+    # GET：回傳伺服器端保存的整份 LoRA 設定（含作者建議觸發詞）。
+    # PUT：由前端在 loraSave() 成功後呼叫，把整份設定落地到 DATA_DIR。
+    # 瀏覽器 localStorage 的資料不見時，可用 GET 的內容一鍵還原。
+    def _lora_settings_get(self):
+        data = load_lora_settings()
+        if not data:
+            return self._json(200, {"ok": True, "found": False, "items": [],
+                                    "savedAt": 0, "hasPrevious": False})
+        prev = data.get("previous")
+        return self._json(200, {
+            "ok": True,
+            "found": True,
+            "items": data.get("items") or [],
+            "savedAt": int(data.get("savedAt") or 0),
+            "hasPrevious": bool(isinstance(prev, dict) and prev.get("items")),
+        })
+
+    def _lora_settings_put(self):
+        # 寫入類路由沿用同源守衛（自訂 header + Origin 白名單）
+        if self.headers.get("X-SimpleUI") != "1":
+            return self._json(403, {"ok": False, "code": "FORBIDDEN",
+                                    "error": "無效的請求來源"})
+        origin = self.headers.get("Origin")
+        if origin:
+            port = self.server.server_address[1]
+            allowed = {"http://127.0.0.1:%d" % port, "http://localhost:%d" % port}
+            if origin not in allowed:
+                return self._json(403, {"ok": False, "code": "FORBIDDEN",
+                                        "error": "無效的請求來源"})
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        if n > LORA_SETTINGS_MAX_BYTES:
+            return self._json(413, {"ok": False, "code": "TOO_LARGE",
+                                    "error": "LoRA 設定太大，沒有寫入。"})
+        try:
+            data = json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return self._json(400, {"ok": False, "code": "BAD_JSON",
+                                    "error": "請求格式錯誤"})
+        if not isinstance(data, dict):
+            return self._json(400, {"ok": False, "code": "BAD_JSON",
+                                    "error": "請求格式錯誤"})
+        items = data.get("items")
+        if not isinstance(items, list):
+            return self._json(400, {"ok": False, "code": "ITEMS_INVALID",
+                                    "error": "LoRA 設定格式不正確，沒有寫入。"})
+        previous = data.get("previous")
+        ok, saved_at = save_lora_settings(items,
+                                          previous if isinstance(previous, list) else None)
+        if not ok:
+            return self._json(500, {"ok": False, "code": "SAVE_FAILED",
+                                    "error": "無法寫入 LoRA 設定存檔；瀏覽器裡的資料沒有受影響。"})
+        return self._json(200, {"ok": True, "savedAt": saved_at, "count": len(items)})
+
+    # ── 伺服器端快取的 Civitai 建議詞（供前端離線還原用）────────
+    def _civitai_suggestions(self):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        raw = (q.get("ids") or [""])[0]
+        out = {}
+        for token in re.split(r"[,\s]+", raw.strip()):
+            if not re.fullmatch(r"\d{1,10}", token):
+                continue
+            hit = civitai_suggestion_cached(int(token))
+            if hit:
+                out[str(hit["id"])] = hit
+        return self._json(200, {"ok": True, "suggestions": out, "count": len(out)})
+
     # ── 單一版本公開 trainedWords（匿名；不碰 API Key）────────
     def _civitai_version(self):
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -2883,6 +3083,22 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json(404, {"ok": False, "code": "CIVITAI_VERSION_NOT_FOUND",
                                     "error": "找不到這個 Civitai 版本或尚未公開。請確認版本 ID 後再試。"})
         if code:
+            # 網路不通但伺服器端有快取 → 仍回建議詞（來源標為本機快取）。
+            # 這是選擇性行為：只有帶 offline=1 的請求才允許，
+            # 避免改變一般 /api/civitai/version 的既有錯誤語意。
+            allow_cache = (q.get("offline") or ["0"])[0] in ("1", "true", "yes")
+            if allow_cache and code in ("UNREACHABLE", "TIMEOUT"):
+                cached = civitai_suggestion_cached(int(raw))
+                if cached:
+                    return self._json(200, {"ok": True, "version": {
+                        "id": cached["id"], "modelId": 0, "name": "",
+                        "baseModel": "", "baseModelType": "",
+                        "groups": cached["groups"], "fingerprint": cached["fingerprint"],
+                        "fetchedAt": cached["fetchedAt"],
+                        "warning": "目前連不上 Civitai，這是本機先前保存的建議詞。",
+                        "fromCache": True,
+                        "url": "https://civitai.com/models/0?modelVersionId=%d" % cached["id"],
+                    }})
             status, body = self._civitai_error(code, retry)
             return self._json(status, body)
         return self._json(200, {"ok": True, "version": info})

@@ -1,0 +1,72 @@
+{
+  "steps": [
+    {
+      "step": "history-loaded",
+      "thumbs": 30
+    },
+    {
+      "step": "lightbox",
+      "swapDisabled": false
+    },
+    {
+      "step": "sw-open"
+    },
+    {
+      "step": "anchor-confirm",
+      "body": "<h3>1. 原圖</h3><p class=\"meta\">來源：這張歷史圖片的原始 Prompt。</p><p class=\"meta\">只更換角色，原圖的服裝、姿勢、表情、構圖與背景都會保留。</p><p class=\"meta\">從原始標籤看起來只有一位主要角色。</p><h3>2. 目標 LoRA</h3><select id=\"swLora\" data-sw=\"target\" aria-label=\"目標 LoRA\"><option value=\"\">請選擇…</option><option value=\"testchar.safetensors\" selected=\"\">TestChar</option></select><p class=\"meta\">LoRA：<b>TestChar</b></p><p class=\"meta\">會寫進提示詞的角色名稱：<b>testchar</b></p><p class=\"meta\">這個 LoRA 有 1 個作者建議詞還沒加入我的觸發詞。<button type=\"button\" class=\"btn btn-ghost btn-sm\" data-sw=\"addAuthor\">加入作者建議詞</button></p><label class=\"sw-check\"><input type=\"checkbox\" data-sw=\"anchorConfirm\" checked=\"\"> 確認要把原圖的角色換成「testchar」</label><p><button type=\"button\" class=\"btn btn-soft\""
+    },
+    {
+      "step": "click-plan-1",
+      "r": "clicked"
+    },
+    {
+      "step": "after-plan-1",
+      "state": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "evlog": [
+          {
+            "kind": "tags:change",
+            "stack": [
+              "Error: tags:change",
+              "    at window.dispatchEvent (<anonymous>:33:57)",
+              "    at notify (http://127.0.0.1:7860/tags.js:315:12)",
+              "    at renderAll (http://127.0.0.1:7860/tags.js:657:5)",
+              "    at Object.init (http://127.0.0.1:7860/tags.js:1068:7)",
+              "    at HTMLDocument.init (http://127.0.0.1:7860/app.js:6915:17)"
+            ]
+          },
+          {
+            "kind": "tags:change",
+            "stack": [
+              "Error: tags:change",
+              "    at window.dispatchEvent (<anonymous>:33:57)",
+              "    at notify (http://127.0.0.1:7860/tags.js:315:12)",
+              "    at renderAll (http://127.0.0.1:7860/tags.js:657:5)",
+              "    at Object.refresh (http://127.0.0.1:7860/tags.js:855:17)",
+              "    at HTMLDocument.init (http://127.0.0.1:7860/app.js:7270:17)"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "step": "click-plan-2",
+      "r": "clicked"
+    },
+    {
+      "step": "after-plan-2",
+      "staleWarning": false,
+      "applyDisabled": false,
+      "evlogLen": 2
+    },
+    {
+      "step": "after-wait-2.5s",
+      "staleWarning": false,
+      "applyDisabled": false,
+      "evlogLen": 2
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": []
+}

@@ -158,6 +158,181 @@
     CANONICAL_LIST[k] = CANONICAL_LIST[k].slice().sort();
   });
 
+  /* ── 服裝軟互斥槽（apparel soft slots）──────────────────────
+   * 服裝可以疊穿（外套＋裙＋襪），所以「同一槽多件」不是硬互斥，只是提醒。
+   * 因此這裡是**獨立的資料表**，不放進 SLOT_DEFS：既有 slotOf／isExclusive／
+   * conflict／Smart Swap fingerprint 完全不受影響（VERSION 也不必 bump）。
+   *
+   * 只有列在表內的詞才有槽；未列出的詞一律不猜（保守）。
+   * 每個詞只出現在一個槽，避免同一件衣服被算成兩個位置。
+   * level:"set" 是整套服裝級（制服、禮服…）；level:"piece" 是單件級。
+   */
+  var APPAREL_SLOTS = {
+    outfit_set: {
+      label: "整套服裝", level: "set",
+      tags: ["school uniform", "serafuku", "black serafuku", "dress", "white dress",
+        "kimono", "japanese clothes", "summer uniform", "winter uniform", "military uniform",
+        "chinese clothes", "hanfu", "suit", "business suit", "tuxedo", "gothic lolita",
+        "maid uniform", "nurse uniform", "wedding dress", "bikini", "swimsuit", "leotard",
+        "lingerie", "battle suit", "bodysuit", "armor", "black dress", "purple dress"]
+    },
+    top: {
+      label: "上衣", level: "piece",
+      tags: ["shirt", "white shirt", "t-shirt", "blouse", "sweater", "tank top", "crop top",
+        "sports bra", "bra", "camisole", "turtleneck", "sweatshirt", "jersey"]
+    },
+    bottom: {
+      label: "下身", level: "piece",
+      tags: ["skirt", "pleated skirt", "black skirt", "frilled skirt", "miniskirt", "long skirt",
+        "shorts", "pants", "jeans", "hakama"]
+    },
+    outer: {
+      label: "外套", level: "piece",
+      tags: ["jacket", "coat", "blazer", "cardigan", "cape", "shawl", "overcoat",
+        "trench coat", "windbreaker", "hoodie"]
+    },
+    sleeves: {
+      label: "袖子", level: "piece",
+      tags: ["long sleeves", "wide sleeves", "detached sleeves", "short sleeves"]
+    },
+    legwear: {
+      label: "腿部襪品", level: "piece",
+      tags: ["thighhighs", "socks", "stockings", "pantyhose", "knee highs",
+        "over-knee socks", "tights", "legwarmers"]
+    },
+    footwear: {
+      label: "鞋子", level: "piece",
+      tags: ["shoes", "sneakers", "boots", "loafers", "high heels", "sandals",
+        "mary janes", "slippers", "platform shoes"]
+    },
+    headwear: {
+      label: "頭部配件", level: "piece",
+      tags: ["hat", "beret", "headband", "hairband", "cap", "helmet", "veil", "hood"]
+    },
+    hair_accessory: {
+      label: "髮飾", level: "piece",
+      tags: ["hair ornament", "hair ribbon", "hair bow", "hair flower", "ribbon", "bow",
+        "flower", "purple rose"]
+    },
+    neckwear: {
+      label: "頸部配件", level: "piece",
+      tags: ["necklace", "choker", "necktie", "tie", "collar", "sailor collar",
+        "white sailor collar", "detached collar", "scarf"]
+    },
+    wristwear: {
+      label: "手部配件", level: "piece",
+      tags: ["bracelet", "wristwatch", "gloves", "black gloves", "armband"]
+    },
+    facewear: {
+      label: "臉部配件", level: "piece",
+      tags: ["glasses"]
+    },
+    waistwear: {
+      label: "腰部配件", level: "piece",
+      tags: ["belt", "sash", "obi", "apron"]
+    },
+    misc_accessory: {
+      label: "其他配件", level: "piece",
+      tags: ["earrings", "anklet", "badge", "jewelry", "thigh strap"]
+    }
+  };
+
+  /* ── 角色旗標互斥（不是 slot）──────────────────────────────
+   * 設計文件的「角色旗標互斥」：同一個角色不能同時是 1girl 與 1boy，
+   * 也不能同時 censored 與 uncensored。
+   * 這是**旗標表**而不是互斥 slot：放進 SLOT_DEFS 會改變既有互斥邏輯與
+   * Smart Swap fingerprint，所以刻意分開維護。
+   *
+   * pairs：兩兩直接互斥。
+   * scale：有高低順序的量（髮長）；不同階且非包含關係才算衝突，
+   *        「long hair」與「very long hair」是包含關係，不算衝突。
+   */
+  var FLAG_GROUPS = {
+    character_count: {
+      label: "角色人數",
+      pairs: [["1girl", "1boy"], ["1girl", "1other"], ["1boy", "1other"],
+        ["1girl", "1others"], ["1boy", "1others"], ["1other", "1others"]]
+    },
+    nsfw: {
+      label: "內容分級",
+      pairs: [["censored", "uncensored"]]
+    },
+    hair_length: {
+      label: "髮長",
+      scale: { "short hair": 1, "medium hair": 2, "long hair": 3, "very long hair": 4, "extremely long hair": 5 }
+    }
+  };
+
+  /* ── 角色設定的「屬性種類」────────────────────────────────
+   * 衝突偵測要看「這批標籤是不是角色設定」，不能只看單一 slot。
+   * 這裡定義角色外觀的種類（髮長／髮型／髮色／眼色／服裝／配件），
+   * 兩來源各帶一套同一種類時＝角色設定混用。
+   * hair_color／eye_color 取自既有 slot；outfit／accessory 取自服裝軟互斥槽。
+   */
+  var HAIR_STYLE_TAGS = ["twintails", "ponytail", "side ponytail", "pigtails", "braid",
+    "braided hair", "bun hair", "single hair bun", "double bun", "drill hair",
+    "antenna hair", "ahoge", "bangs", "blunt bangs", "swept bangs", "messy hair",
+    "curly hair", "wavy hair", "straight hair", "afro", "mohawk", "bob cut",
+    "hime cut", "side bangs", "hair over one eye"];
+
+  var ATTRIBUTE_KIND_DEFS = [
+    { kind: "hair_length", label: "髮長",
+      tags: ["short hair", "medium hair", "long hair", "very long hair", "extremely long hair"] },
+    { kind: "hair_style", label: "髮型", tags: HAIR_STYLE_TAGS },
+    { kind: "hair_color", label: "髮色", tags: SLOT_DEFS.hair_color.values },
+    { kind: "eye_color", label: "眼睛顏色", tags: SLOT_DEFS.eye_color.values },
+    { kind: "outfit", label: "服裝",
+      slots: ["outfit_set", "top", "bottom", "outer", "sleeves", "legwear", "footwear"] },
+    { kind: "accessory", label: "配件",
+      slots: ["headwear", "hair_accessory", "neckwear", "wristwear", "facewear",
+        "waistwear", "misc_accessory"] }
+  ];
+
+  /* ── 分類群組（category groups）─────────────────────────────
+   * 把 TagCategories 的分類歸成幾個群組，讓衝突偵測知道
+   * 「這批標籤算不算角色設定」，而不只是看單一分類。
+   * character／clothing／body 屬於角色設定；其餘是場景、風格或分級旗標。
+   */
+  var CATEGORY_GROUP_DEFS = {
+    character_settings: { label: "角色設定", categories: ["character", "clothing", "body"] },
+    content_flags: { label: "內容分級", categories: ["adult"] },
+    scene: { label: "場景", categories: ["expression", "pose", "composition", "background"] },
+    style: { label: "風格", categories: ["style"] },
+    other: { label: "其他", categories: ["other"] }
+  };
+
+  // ── 索引（載入時建立一次）────────────────────────────────
+  var APPAREL_INDEX = Object.create(null);      // canonical tag → slot id
+  Object.keys(APPAREL_SLOTS).forEach(function (id) {
+    APPAREL_SLOTS[id].tags.forEach(function (tag) {
+      var key = normalize(tag);
+      if (!APPAREL_INDEX[key]) APPAREL_INDEX[key] = id;   // 每個詞只歸一個槽
+    });
+  });
+
+  var ATTRIBUTE_INDEX = Object.create(null);    // canonical tag → { kind, label }
+  ATTRIBUTE_KIND_DEFS.forEach(function (def) {
+    (def.tags || []).forEach(function (tag) {
+      var key = normalize(tag);
+      if (!ATTRIBUTE_INDEX[key]) ATTRIBUTE_INDEX[key] = { kind: def.kind, label: def.label };
+    });
+    (def.slots || []).forEach(function (slotId) {
+      var slot = APPAREL_SLOTS[slotId];
+      if (!slot) return;
+      slot.tags.forEach(function (tag) {
+        var key = normalize(tag);
+        if (!ATTRIBUTE_INDEX[key]) ATTRIBUTE_INDEX[key] = { kind: def.kind, label: def.label };
+      });
+    });
+  });
+
+  var CATEGORY_GROUP_INDEX = Object.create(null); // 分類 → 群組 id
+  Object.keys(CATEGORY_GROUP_DEFS).forEach(function (id) {
+    CATEGORY_GROUP_DEFS[id].categories.forEach(function (cat) {
+      CATEGORY_GROUP_INDEX[cat] = id;
+    });
+  });
+
   /* ── 查詢 API ──────────────────────────────────────────── */
 
   /** 正規化文字（任何詞都會回傳字串；未知詞不會被丟掉）。 */
@@ -227,6 +402,116 @@
     return { slot: sa.slot, label: sa.label, kind: "exclusive", a: sa.canonical, b: sb.canonical };
   }
 
+  /* ── 服裝軟互斥槽查詢 ─────────────────────────────────── */
+
+  /**
+   * 服裝槽資訊：{ slot, label, level }；不在任何槽的詞回 null。
+   * 這是**軟互斥**：同一槽多件只是提醒，不是錯誤，也不影響既有互斥邏輯。
+   */
+  function apparelSlotOf(tag) {
+    var key = normalize(tag);
+    if (!key || !Object.prototype.hasOwnProperty.call(APPAREL_INDEX, key)) return null;
+    var slot = APPAREL_INDEX[key];
+    var def = APPAREL_SLOTS[slot];
+    return { slot: slot, label: def.label, level: def.level === "set" ? "set" : "piece" };
+  }
+
+  /** 所有服裝槽（不含每個槽的詞表）。 */
+  function apparelSlots() {
+    return Object.keys(APPAREL_SLOTS).map(function (id) {
+      return Object.freeze({ id: id, label: APPAREL_SLOTS[id].label, level: APPAREL_SLOTS[id].level });
+    });
+  }
+
+  /* ── 角色旗標互斥查詢 ───────────────────────────────────── */
+
+  /**
+   * 旗標互斥明細：{ group, label, kind:"pair"|"scale", a, b }；不互斥回 null。
+   * pairs 是直接兩兩互斥；scale 有高低順序，不同階且非包含關係才算衝突
+   * （「long hair」與「very long hair」是包含關係，不算衝突）。
+   */
+  function flagConflict(a, b) {
+    var na = normalize(a), nb = normalize(b);
+    if (!na || !nb || na === nb) return null;
+    var ids = Object.keys(FLAG_GROUPS);
+    for (var i = 0; i < ids.length; i++) {
+      var group = FLAG_GROUPS[ids[i]];
+      if (group.pairs) {
+        for (var j = 0; j < group.pairs.length; j++) {
+          var pair = group.pairs[j];
+          if ((pair[0] === na && pair[1] === nb) || (pair[0] === nb && pair[1] === na)) {
+            return { group: ids[i], label: group.label, kind: "pair", a: na, b: nb };
+          }
+        }
+      } else if (group.scale) {
+        var la = group.scale[na], lb = group.scale[nb];
+        if (la == null || lb == null || la === lb) continue;
+        // 包含關係（very long hair ⊃ long hair）不算衝突
+        if (na.indexOf(" " + nb) >= 0 || nb.indexOf(" " + na) >= 0) continue;
+        return { group: ids[i], label: group.label, kind: "scale", a: na, b: nb };
+      }
+    }
+    return null;
+  }
+
+  /** 某個旗標群組的所有成員值。 */
+  function flagMembers(group) {
+    var def = FLAG_GROUPS[group];
+    if (!def) return [];
+    if (def.scale) return Object.keys(def.scale);
+    var out = [];
+    (def.pairs || []).forEach(function (pair) {
+      pair.forEach(function (v) { if (out.indexOf(v) < 0) out.push(v); });
+    });
+    return out;
+  }
+
+  /** 所有旗標群組（id + 標籤）。 */
+  function flagGroups() {
+    return Object.keys(FLAG_GROUPS).map(function (id) {
+      return Object.freeze({ id: id, label: FLAG_GROUPS[id].label });
+    });
+  }
+
+  /* ── 角色設定屬性種類 ───────────────────────────────────── */
+
+  /**
+   * 外觀屬性種類：{ kind, label }；不屬於任何角色設定屬性回 null。
+   * 用來判斷「兩來源是不是各帶了一套角色設定」。
+   */
+  function attributeKindOf(tag) {
+    var key = normalize(tag);
+    if (!key || !Object.prototype.hasOwnProperty.call(ATTRIBUTE_INDEX, key)) return null;
+    var hit = ATTRIBUTE_INDEX[key];
+    return { kind: hit.kind, label: hit.label };
+  }
+
+  /** 所有外觀屬性種類。 */
+  function attributeKinds() {
+    return ATTRIBUTE_KIND_DEFS.map(function (def) {
+      return Object.freeze({ id: def.kind, label: def.label });
+    });
+  }
+
+  /* ── 分類群組查詢 ───────────────────────────────────────── */
+
+  /** 分類所屬的群組 id；未知分類回 "other"。 */
+  function categoryGroupOf(category) {
+    var key = String(category == null ? "" : category);
+    if (!Object.prototype.hasOwnProperty.call(CATEGORY_GROUP_INDEX, key)) return "other";
+    return CATEGORY_GROUP_INDEX[key];
+  }
+
+  /** 所有分類群組（含其包含的分類）。 */
+  function categoryGroups() {
+    return Object.keys(CATEGORY_GROUP_DEFS).map(function (id) {
+      return Object.freeze({
+        id: id, label: CATEGORY_GROUP_DEFS[id].label,
+        categories: Object.freeze(CATEGORY_GROUP_DEFS[id].categories.slice())
+      });
+    });
+  }
+
   /** 來源權限；未知來源回 null。 */
   function sourcePolicy(source) {
     var key = String(source == null ? "" : source);
@@ -259,6 +544,15 @@
     conflict: conflict,
     canResolveConflict: canResolveConflict,
     sourcePolicy: sourcePolicy,
+    apparelSlotOf: apparelSlotOf,
+    apparelSlots: apparelSlots,
+    flagConflict: flagConflict,
+    flagMembers: flagMembers,
+    flagGroups: flagGroups,
+    attributeKindOf: attributeKindOf,
+    attributeKinds: attributeKinds,
+    categoryGroupOf: categoryGroupOf,
+    categoryGroups: categoryGroups,
     slots: Object.freeze(Object.keys(SLOT_DEFS).map(function (k) {
       return Object.freeze({ id: k, label: SLOT_DEFS[k].label, exclusive: SLOT_DEFS[k].exclusive === true });
     })),

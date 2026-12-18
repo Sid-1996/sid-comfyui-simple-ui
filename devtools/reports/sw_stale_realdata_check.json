@@ -1,0 +1,56 @@
+{
+  "steps": [
+    {
+      "step": "history",
+      "thumbs": 30
+    },
+    {
+      "step": "A_產生預覽",
+      "s": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true
+      }
+    },
+    {
+      "step": "B_純重畫後",
+      "s": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true
+      }
+    },
+    {
+      "step": "C_再產生預覽",
+      "s": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true
+      }
+    },
+    {
+      "step": "D_再純重畫後",
+      "s": {
+        "staleWarning": false,
+        "applyDisabled": false,
+        "hasPlan": true
+      }
+    },
+    {
+      "step": "E_套用",
+      "clicked": "clicked",
+      "before": {
+        "sel": "[{\"t\":\"1girl\",\"w\":1},{\"t\":\"blue hair\",\"w\":1}]",
+        "extra": "目前的補充描述"
+      },
+      "after": {
+        "sel": "[{\"t\":\"1girl\",\"w\":1},{\"t\":\"swapprobe\",\"w\":1},{\"t\":\"stomach\",\"w\":1},{\"t\":\"petite\",\"w\":1},{\"t\":\"breasts\",\"w\":1},{\"t\":\"navel\",\"w\":1},{\"t\":\"sweat\",\"w\":1},{\"t\":\"small breasts\",\"w\":1},{\"t\":\"open mouth\",\"w\":1},{\"t\":\"blush\",\"w\":1},{\"t\":\"smile\",\"w\":1},{\"t\":\"tongue out\",\"w\":1},{\"t\":\"solo_focus\",\"w\":1},{\"t\":\"soft volumetric lighting\",\"w\":1},{\"t\":\"delicate shadows\",\"w\":1},{\"t\":\"sparkle\",\"w\":1},{\"t\":\"soft glow\",\"w\":1},{\"t\":\"blurry background\",\"w\":1},{\"t\":\"indoors\",\"w\":1},{\"t\":\"semi-realistic anime\",\"w\":1},{\"t\":\"subsurface scattering\",\"w\":1},{\"t\":\"glossy highlights\",\"w\":1},{\"t\":\"wet reflective skin\",\"w\":1},{\"t\":\"wet shiny skin\",\"w\":1},{\"t\":\"completely nude\",\"w\":1},{\"t\":\"nude\",\"w\":1},{\"t\":\"naughty_face\",\"w\":1},{\"t\":\"straddling\",\"w\":1},{\"t\":\"cowgirl position\",\"w\":1},{\"t\":\"spread legs\",\"w\":1},{\"t\":\"sex\",\"w\":1},{\"t\":\"nipples\",\"w\":1},{\"t\":\"penis\",\"w\":1},{\"t\":\"cum\",\"w\":1},{\"t\":\"cum_in_pussy\",\"w\":1},{\"t\":\"girl_on_top\",\"w\":1},{\"t\":\"uncensored\",\"w\":1},{\"t\":\"censored\",\"w\":1},{\"t\":\"pussy/vaginal\",\"w\":1},{\"t\":\"x-ray/cross-section/internal_cumshot\",\"w\":1}]",
+        "extra": "目前的補充描述",
+        "loras": "{\"v\":2,\"items\":[{\"name\":\"Amora.safetensors\",\"display\":\"Probe\",\"strength\":0.8,\"personalTriggers\":[\"swapprobe\"],\"adoptionRecords\":[],\"autoTrigger\":true,\"enabled\":true,\"authorSuggestions\":{\"local\":{\"groups\":[[\"swapprobe\",\"blonde hair\"]]},\"civitai\":{\"versionId\":null,\"groups\":[],\"fetchedAt\":null,\"fingerprint\":\"\"}},\"noTriggerNeeded\":false}]}",
+        "modalHidden": true,
+        "toast": "已套用換角：替換 1、新增 0；補充描述已按你選的來源寫入"
+      }
+    }
+  ],
+  "lora": "Amora.safetensors"
+}

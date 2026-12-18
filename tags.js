@@ -247,7 +247,7 @@
     try { localStorage.setItem(key, JSON.stringify({ tag: c, favorite: next, at: Date.now() })); }
     catch (e) { return null; }
     rebuildStats(true);
-    renderAll(true);   // 立刻反映星號 gold 狀態與「我的收藏」計數
+    renderAll(true, "favorites");   // 立刻反映星號 gold 狀態與「我的收藏」計數
     return next;
   }
   function isFavorite(raw) {
@@ -282,6 +282,7 @@
   const els = {};
   let scrollSeed = 0;
   let syncCatArrows = () => {};   // init() 後接上分類導航的左右鍵狀態
+  let openPill = -1;              // 底列目前展開權重調解的標籤（同一時間只展開一個）
 
   // 標籤比對用的正規化：底線與空格互通、大小寫不拘、空白收斂
   // 有些分類用「a/b」表示兩個同義標籤，比對時拆開看
@@ -310,11 +311,57 @@
     } catch (e) { /* 無痕模式 */ }
   }
 
-  function notify() {
-    window.dispatchEvent(new CustomEvent("tags:change"));
+  // 通知外面「標籤這塊有更新」。
+  // reason 說明是什麼原因造成的更新：
+  //   selection＝選取真的變了／favorites＝收藏／learned＝學習標籤／
+  //   settings＝顯示設定／sync＝跨分頁同步／render＝只是重畫，資料沒變。
+  // 事件本身不再代表「資料變了」，要不要讓預覽失效由接收端自己比對資料決定。
+  function notify(reason) {
+    window.dispatchEvent(new CustomEvent("tags:change", { detail: { reason: reason || "render" } }));
   }
 
   /* ── 分類列 ─────────────────────────────────────────────── */
+  // 首字徽章只做「這是什麼分類」的辨識：成人＝成、已學習＝學。
+  // 分類名稱本身不變；徽章與名稱之間靠 CSS 保持可見間距，避免看成「成成人向」。
+  function catBadgeKind(c) {
+    if (c === "成人向" || String(c).startsWith("成人·")) return "adult";
+    if (String(c).startsWith("已學習·")) return "learned";
+    return "";
+  }
+
+  function catInitialSpan(c) {
+    const kind = catBadgeKind(c);
+    const ch = kind === "adult" ? "成" : (kind === "learned" ? "學" : String(c)[0]);
+    return `<span class="cat-initial${kind ? " " + kind : ""}" aria-hidden="true">${esc(ch)}</span>`;
+  }
+
+  function catBadgeTitle(c) {
+    const kind = catBadgeKind(c);
+    if (kind === "adult") return "成人內容分類";
+    if (kind === "learned") return "你學過的標籤分類";
+    return "";
+  }
+
+  // 每個分類裡已選了幾個標籤：只算這個分類自己有的標籤。
+  // 底列顯示的是「全部已選標籤」總數，兩者口徑不同，所以這裡不共用同一個數字。
+  function selectedCountByCat() {
+    const selSet = new Set(state.sel.map(s => norm(s.t)));
+    const out = {};
+    CATS.forEach(([c, blob]) => {
+      let n = 0;
+      const seen = new Set();
+      blob.split("|").forEach(p => {
+        tagAlts(p.split(":")[0]).forEach(k => {
+          if (!k || seen.has(k)) return;
+          seen.add(k);
+          if (selSet.has(k)) n++;
+        });
+      });
+      out[c] = n;
+    });
+    return out;
+  }
+
   function renderCats() {
     const counts = {};
     L.forEach(x => { counts[x.c] = (counts[x.c] || 0) + 1; });
@@ -338,6 +385,9 @@
     const isSecondary = (c) => /^已學習·/.test(c);
     const primary = personal.concat(CATS.map(([c]) => c).filter(c => !isSecondary(c) && (!/^成人[·向]/.test(c) || state.adult)));
     const secondary = CATS.map(([c]) => c).filter(c => isSecondary(c) && (!/^成人[·向]/.test(c) || state.adult));
+    // 分類內已選數：只算「這個分類裡的標籤」有幾個被選中，
+      // 與底列的總數不同義，兩處都要寫清楚，避免使用人誤讀。
+    const selByCat = selectedCountByCat();
     const renderBtn = (c) => {
       const on = !state.q && c === state.cat;
       const virt = c === "__fav__" || c === "__top__";
@@ -346,9 +396,12 @@
         : (ICONS[c]
           ? `<img src="/assets/cat-${ICONS[c]}.webp" alt="" onerror="this.replaceWith(window.Tags._initial('${esc(c)}'))">`
           : '');
-      const initial = (virt || ICONS[c]) ? '' : `<span class="cat-initial">${esc((c === "成人向" || c.startsWith("成人·")) ? "成" : (c.startsWith("已學習·") ? "學" : c[0]))}</span>`;
-      return `<button type="button" class="cat${on ? " on" : ""}" data-c="${esc(c)}" role="tab" aria-selected="${on}">
-        ${icon}${initial}<span>${esc(c === "__fav__" ? "我的收藏" : c === "__top__" ? "我的常用" : c)}</span><b>${advanced ? "全部 " : "可選 "}${availableCount(c)}</b></button>`;
+      const label = c === "__fav__" ? "我的收藏" : c === "__top__" ? "我的常用" : c;
+      const initial = (virt || ICONS[c]) ? '' : catInitialSpan(c);
+      const selN = selByCat[c] || 0;
+      const badgeNote = catBadgeTitle(c);
+      return `<button type="button" class="cat${on ? " on" : ""}" data-c="${esc(c)}" role="tab" aria-selected="${on}" title="${esc(label)}${badgeNote ? "（" + esc(badgeNote) + "）" : ""}">
+        ${icon}${initial}<span>${esc(label)}</span><b>${advanced ? "全部 " : "可選 "}${availableCount(c)}${selN ? " · 已選 " + selN : ""}</b></button>`;
     };
     let html = primary.map(renderBtn).join("");
     if (secondary.length) {
@@ -466,7 +519,8 @@
         <div class="tag-group-head">
           <span class="tag-group-icon">${g.icon}</span>
           <h3 class="tag-group-title">${esc(g.title)}</h3>
-          <span class="tag-group-count">${g.items.length}</span>
+          <span class="tag-group-count">共 ${g.items.length} 個</span>
+          ${g.items.filter(x => on.has(x.e)).length ? `<span class="tag-group-sel">已選 ${g.items.filter(x => on.has(x.e)).length}</span>` : ""}
           ${g.badge ? `<span class="tag-group-badge">${g.badge}</span>` : ""}
           ${g.hint ? `<span class="prompt-hint">「${esc(g.hint)}」</span>` : ""}
           ${g.action ? `<button type="button" class="tag-group-action" data-grp-act="quick">${GROUP_ICONS.bolt}快速選擇</button>` : ""}
@@ -476,7 +530,7 @@
           const n = !k && state.cat === "__top__" ? usage(x) : 0;
           return `<button type="button" class="tag${on.has(x.e) ? " on" : ""}${/^成人[·向]/.test(x.c) ? " adult" : ""}" data-e="${esc(x.e)}" aria-pressed="${on.has(x.e)}" title="${esc(x.z)} · ${esc(x.e)}${n ? " · 使用 " + n + " 次" : ""}（點 ★ ${fav ? "取消收藏" : "收藏"}）">
             <span class="tag-fav${fav ? " on" : ""}" data-fav="${esc(x.e)}">★</span>
-            <span class="tag-zh">${esc(x.z)}</span><i>${esc(x.e)}</i>
+            <span class="tag-zh" title="${esc(x.z)} · ${esc(x.e)}">${esc(x.z)}</span><i title="${esc(x.e)}">${esc(x.e)}</i>
           </button>`;
         }).join("")}</div>
       </section>`
@@ -542,20 +596,28 @@
   /* ── 已選標籤（底列）───────────────────────────────────── */
   function renderSel() {
     els.selBar.innerHTML = state.sel.length
-      ? state.sel.map((s, i) =>
-        `<div class="pill${s.w !== 1 ? " weighted" : ""}" draggable="true" data-i="${i}" title="${esc(s.t)}">
-          <span class="pill-t">${esc(Z[s.t] || s.t)}</span>
-          <span class="pill-w">×${s.w.toFixed(1)}</span>
-          <button type="button" data-a="m" aria-label="減弱 ${esc(Z[s.t] || s.t)}">−</button>
-          <button type="button" data-a="p" aria-label="加強 ${esc(Z[s.t] || s.t)}">＋</button>
-          <button type="button" data-a="d" aria-label="移除 ${esc(Z[s.t] || s.t)}">×</button>
-        </div>`
-      ).join("")
+      ? state.sel.map((s, i) => {
+        const name = Z[s.t] || s.t;
+        const open = i === openPill;
+        return `<div class="pill${s.w !== 1 ? " weighted" : ""}${open ? " open" : ""}" draggable="true" data-i="${i}" title="${esc(name)}（${esc(s.t)}）${s.w !== 1 ? " · 權重 ×" + s.w.toFixed(1) : ""}｜點一下展開權重調解，拖曳可排序">
+          <button type="button" class="pill-body" data-a="t" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(name)}：點一下展開權重調解" title="${esc(name)}（${esc(s.t)}）｜點一下可調權重">
+            <span class="pill-t">${esc(name)}</span>
+            ${s.w !== 1 ? `<span class="pill-w">×${s.w.toFixed(1)}</span>` : ""}
+          </button>
+          <span class="pill-ctl">
+            <button type="button" data-a="m" aria-label="減弱 ${esc(name)}">−</button>
+            <button type="button" data-a="p" aria-label="加強 ${esc(name)}">＋</button>
+            <button type="button" data-a="d" aria-label="移除 ${esc(name)}">×</button>
+          </span>
+          <button type="button" class="pill-more" data-a="t" aria-expanded="${open ? "true" : "false"}" aria-label="調整 ${esc(name)} 的權重" title="調整權重">${open ? "▴" : "⋯"}</button>
+        </div>`;
+      }).join("")
       : `<span class="sel-empty">還沒選標籤 — 從左邊點一個開始</span>`;
 
     els.selCount.className = "sel-count" + (state.sel.length ? " has-tags" : "");
+    // 這裡是「全部已選標籤」的總數；左側分類旁邊的「已選 N」是該分類內的數量，兩者不同義。
     els.selCount.innerHTML = state.sel.length
-      ? `<b class="sel-num">${state.sel.length}</b><span class="sel-label">個標籤</span>`
+      ? `<span class="sel-label">已選</span><b class="sel-num">${state.sel.length}</b><span class="sel-label">個標籤</span>`
       : `<span class="sel-label">還沒選標籤</span>`;
 
     // 模式提示：自動是純資訊；手動時同一位置變成「恢復自動排序」入口
@@ -594,14 +656,14 @@
     if (els.searchTerm) els.searchTerm.textContent = state.q;
   }
 
-  function renderAll(keepScroll) {
+  function renderAll(keepScroll, reason) {
     const fk = focusKey();
     if (keepScroll && els.tags) scrollSeed = els.tags.scrollTop;
     renderCats();
     renderTags();
     renderSel();
     restoreFocus(fk);
-    notify();
+    notify(reason || "render");
   }
 
   function commit() {
@@ -609,7 +671,7 @@
     // 手動模式保留使用者順序，新增只會由 addTags 追加到尾端。
     if (state.sortMode === "auto") state.sel = sortSel(state.sel);
     save();
-    renderAll(true);
+    renderAll(true, "selection");
     try {
       console.log("[tags] t=" + Date.now().toString(36) +
                   " n=" + state.sel.length +
@@ -794,12 +856,12 @@
       btnAdult.setAttribute("aria-pressed", String(state.adult));
     }
     ensureLearnedCategory();
-    renderAll(true);   // 只渲染並發 tags:change；不寫 localStorage
+    renderAll(true, "sync");   // 只渲染並發 tags:change；不寫 localStorage
     return true;
   }
 
   const Tags = {
-    refresh() { renderAll(true); },
+    refresh() { renderAll(true, "render"); },
     init() {
       els.cats = $("cats");
       els.tags = $("tags");
@@ -868,7 +930,7 @@
         // 任何成人分類都可能被選（成人向 / 成人·R18 …），關掉 18+ 時一律退回常用，
         // 否則分類列沒有亮著的按鈕，畫面會卡在「找不到」空狀態
         if (isAdultCat(state.cat)) state.cat = "常用";
-        renderAll(true);
+        renderAll(true, "settings");
         save();
       };
 
@@ -893,7 +955,7 @@
         if (more) {
           state.moreCats = !state.moreCats;
           save();
-          renderAll();
+          renderAll(false, "render");
           return;
         }
         const b = e.target.closest(".cat");
@@ -903,7 +965,7 @@
         els.search.value = "";
         scrollSeed = 0;
         syncSearchState();
-        renderAll();
+        renderAll(false, "render");
       };
 
       els.tags.onclick = e => {
@@ -949,19 +1011,42 @@
         }
       };
 
-      // 底列已選標籤：加減權重 / 移除 / 拖曳排序
+      // 底列已選標籤：點晶片本體（或「⋯」）就能展開權重調解，再點一次收起。
+      // 展開時同一時間只會有一顆；點擊本體不會刪標籤、也不會改變選取。
       els.selBar.onclick = e => {
         const b = e.target.closest("button");
         const c = e.target.closest(".pill");
-        if (!b || !c) return;
+        if (!c) {
+          if (openPill !== -1) { openPill = -1; renderSel(); }
+          return;
+        }
         const i = +c.dataset.i;
+        const a = b ? b.dataset.a : "t";   // 點在晶片本體（不是控制鈕）＝切換展開
+        if (a === "t") {
+          openPill = (openPill === i) ? -1 : i;
+          renderSel();
+          // 重繪後把焦點放回同一顆，鍵盤操作不會掉焦點
+          const again = els.selBar.querySelector('.pill[data-i="' + i + '"] .pill-body');
+          if (again) { try { again.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
+          return;
+        }
         const s = state.sel[i];
         if (!s) return;
-        const a = b.dataset.a;
         if (a === "d") state.sel.splice(i, 1);
         else s.w = Math.min(1.5, Math.max(0.5, Math.round((s.w + (a === "p" ? 0.1 : -0.1)) * 10) / 10));
         commit();
       };
+
+      // 點到別處（底列以外）就收起展開中的權重調解。
+      // 用 pointerdown 而不是 click：click 觸發時底列可能已被重繪，目標已脫離 #selBar，
+      // 那時再判斷「有沒有點在底列裡」會失準，把剛展開的晶片又收起來。
+      document.addEventListener("pointerdown", e => {
+        if (openPill === -1) return;
+        const t = e.target;
+        if (t && t.closest && t.closest("#selBar")) return;
+        openPill = -1;
+        renderSel();
+      }, true);
 
       let dragFrom = -1;
       const clearDrag = () => {
@@ -1000,7 +1085,7 @@
       ensureLearnedCategory();
       // 舊資料／換頁還原：自動模式下先整理成分類順序；手動模式原樣保留
       if (state.sortMode === "auto") state.sel = sortSel(state.sel);
-      renderAll();
+      renderAll(false, "render");
       syncSearchState();
     },
 
@@ -1063,7 +1148,7 @@
       try { localStorage.setItem("sel", raw); }
       catch (e) { return { ok: false, raw: raw, error: "瀏覽器儲存無法寫入" }; }
       state.sel = JSON.parse(JSON.stringify(list));
-      renderAll(true);
+      renderAll(true, "selection");
       return { ok: true, raw: raw };
     },
 
@@ -1085,7 +1170,7 @@
         catch (e) { list = []; }
       }
       state.sel = list;
-      renderAll(true);
+      renderAll(true, "selection");
       return { ok: true, raw: text };
     },
 
@@ -1129,7 +1214,7 @@
       if ($("pos")) $("pos").value = "";
       try { localStorage.removeItem("ui.extra"); } catch (e) { /* 無痕模式：與 surpriseCombo 一致 */ }
       save();
-      renderAll();
+      renderAll(false, "selection");
       window.dispatchEvent(new Event("pos:input"));
     },
 
@@ -1162,7 +1247,7 @@
       if (state.learned[source].length > 200) state.learned[source] = state.learned[source].slice(-200);
       saveLearned();   // 只寫 ui.learnedTags，不覆蓋其他分頁最新的 sel/adult/showEn
       ensureLearnedCategory();
-      renderAll(true);
+      renderAll(true, "learned");
     },
 
     clearLearned(source) {
@@ -1177,7 +1262,7 @@
         if (state.cat === catName) state.cat = "常用";
       });
       saveLearned();   // 同上：清空學習標籤也不動 sel/adult/showEn
-      renderAll(true);
+      renderAll(true, "learned");
     },
 
     hasContent() {
@@ -1242,9 +1327,10 @@
     /** 產生分類圖示缺圖時的文字替代 */
     _initial(c) {
       const span = document.createElement("span");
-      span.className = "cat-initial";
-      span.textContent = (c === "成人向" || String(c).startsWith("成人·")) ? "成"
-        : (String(c).startsWith("已學習·") ? "學" : c[0]);
+      const kind = catBadgeKind(c);
+      span.className = "cat-initial" + (kind ? " " + kind : "");
+      span.setAttribute("aria-hidden", "true");
+      span.textContent = kind === "adult" ? "成" : (kind === "learned" ? "學" : String(c)[0]);
       return span;
     }
   };

@@ -8,6 +8,10 @@
     "delicate rendering", "high resolution digital illustration"
   ];
   const POSITIVE_KINDS = new Set(["tag", "lora-trigger", "freetext", "quality"]);
+  // LoRA trigger words can sit in front of the tags (default) or at the very end (legacy).
+  const TRIGGER_POSITION_FRONT = "front";
+  const TRIGGER_POSITION_END = "end";
+  const TRIGGER_POSITIONS = new Set([TRIGGER_POSITION_FRONT, TRIGGER_POSITION_END]);
   const ORIGINS = new Set(["tag-db", "author-local", "author-civitai", "wd14", "freetext", "manual", "default"]);
   const normalizeText = value => String(value || "").normalize("NFKC").toLowerCase().trim().replace(/[_\s]+/g, " ");
   const promptText = value => String(value == null ? "" : value).replace(/_/g, " ").trim();
@@ -74,17 +78,31 @@
         entry("quality", "system", "default", word, null, i, { disabled: false })
       ));
     }
-    // Quality is a stable prefix, followed by tags, freetext blocks, then LoRA triggers.
+    // Quality is a stable prefix. LoRA trigger words are one contiguous group:
+    // by default right after the quality words (before tags and freetext), so a
+    // character trigger sits next to the subject description it belongs to
+    // instead of being diluted at the tail of a long prompt.
+    // The "end" position keeps the legacy order (tags, freetext, then triggers).
     const tags = positive.filter(x => x.kind === "tag");
     const free = positive.filter(x => x.kind === "freetext");
     const loras = positive.filter(x => x.kind === "lora-trigger");
     const quality = positive.filter(x => x.kind === "quality");
+    const triggerPos = TRIGGER_POSITIONS.has(String(s.loraTriggerPos)) ? String(s.loraTriggerPos) : TRIGGER_POSITION_FRONT;
     let n = 0;
     quality.forEach(x => { x.order = n++; });
-    tags.forEach(x => { x.order = n++; });
-    free.forEach(x => { x.order = n++; });
-    loras.forEach(x => { x.order = n++; });
-    return { v: 2, qualityTags: s.qualityTags === true, positive, negativeRaw: String(s.negativeRaw == null ? "" : s.negativeRaw) };
+    if (triggerPos === TRIGGER_POSITION_FRONT) {
+      loras.forEach(x => { x.order = n++; });
+      tags.forEach(x => { x.order = n++; });
+      free.forEach(x => { x.order = n++; });
+    } else {
+      tags.forEach(x => { x.order = n++; });
+      free.forEach(x => { x.order = n++; });
+      loras.forEach(x => { x.order = n++; });
+    }
+    return {
+      v: 2, qualityTags: s.qualityTags === true, loraTriggerPos: triggerPos,
+      positive, negativeRaw: String(s.negativeRaw == null ? "" : s.negativeRaw)
+    };
   }
 
   function parseNegative(raw, defaultNegative) {
@@ -120,12 +138,231 @@
     return (h >>> 0).toString(36);
   }
 
+  /* ── 衝突偵測（只回報，不刪任何標籤）──────────────────────
+   * 第一階段的定位：把「會打架的標籤」講清楚，讓使用者自己決定。
+   * 因此本函式**只產生清單**：不改輸入、不刪標籤、不動既有組裝結果。
+   *
+   * 規則資料全部來自 TagSemantics（互斥 slot、服裝軟互斥槽、角色旗標表、
+   * 角色設定屬性種類、分類群組）與 TagCategories（分類）。
+   * 兩者缺席時保守地回傳空清單：寧可少講，不可亂講。
+   */
+  const SOURCE_LABEL = {
+    "tag-db": "你選的標籤",
+    "wd14": "圖片反推標籤",
+    "author-local": "LoRA 作者建議詞（本機）",
+    "author-civitai": "LoRA 作者建議詞（Civitai）",
+    "freetext": "自由文字",
+    "manual": "手動輸入",
+    "default": "系統預設"
+  };
+
+  // 這個標籤是誰帶進來的（來源）。來源不明就標「來源未標記」，不猜。
+  function entrySource(x) {
+    if (x && x.kind === "lora-trigger") {
+      const name = String(x.lora || "").trim();
+      return {
+        id: name ? "lora:" + name : "lora-trigger",
+        label: name ? "LoRA 觸發詞（" + name + "）" : "LoRA 觸發詞"
+      };
+    }
+    const origin = String((x && x.origin) || "");
+    if (origin === "tag-db") return { id: "sel", label: SOURCE_LABEL["tag-db"] };
+    if (SOURCE_LABEL[origin]) return { id: origin, label: SOURCE_LABEL[origin] };
+    return { id: "unknown", label: "來源未標記" };
+  }
+
+  // 同一件衣服的不同描述（white dress ⊃ dress）→ 只算提示，不算打架
+  function sameGarment(a, b) {
+    return a !== b && (a.endsWith(" " + b) || b.endsWith(" " + a));
+  }
+
+  // 兩個來源帶的屬性種類有沒有交集（同一種屬性兩邊都有 → 走「重複」分支）
+  function hasSharedKind(a, b) {
+    const keys = Array.from(a.keys());
+    for (let i = 0; i < keys.length; i++) {
+      if (b.has(keys[i])) return true;
+    }
+    return false;
+  }
+
+  function detectConflicts(entries, options) {
+    const opt = options || {};
+    const sem = opt.semantics || (root && root.TagSemantics) || null;
+    const cats = opt.categories || (root && root.TagCategories) || null;
+    const out = [];
+    if (!sem) return out;
+
+    const items = (Array.isArray(entries) ? entries : [])
+      .filter(x => x && x.disabled !== true)
+      .filter(x => x.kind === "tag" || x.kind === "lora-trigger")
+      .map(x => ({
+        text: String(x.text == null ? "" : x.text).trim(),
+        norm: normalizeText(x.text),
+        source: entrySource(x),
+        category: cats && typeof cats.of === "function" ? String(cats.of(x.text) || "other") : "other"
+      }))
+      .filter(x => x.text && x.norm);
+    if (items.length < 2) return out;
+
+    const sidesOf = list => list.map(it => ({ tag: it.text, source: it.source.id, sourceLabel: it.source.label }));
+    const catsOf = list => Array.from(new Set(list.map(it => it.category)));
+
+    // ── ① 互斥 slot（眼色／髮色）────────────────────────────
+    if (typeof sem.slotOf === "function") {
+      const slotGroups = new Map();
+      items.forEach(it => {
+        const s = sem.slotOf(it.text);
+        if (!s || s.exclusive !== true) return;
+        if (!slotGroups.has(s.slot)) slotGroups.set(s.slot, new Map());
+        const values = slotGroups.get(s.slot);
+        if (!values.has(s.canonical)) values.set(s.canonical, []);
+        values.get(s.canonical).push(it);
+      });
+      slotGroups.forEach((values, slot) => {
+        if (values.size < 2) return;
+        const canon = Array.from(values.keys());
+        const sides = [];
+        values.forEach(list => sides.push(list[0]));
+        const label = sem.slotOf(sides[0].text).label || slot;
+        out.push({
+          kind: "exclusive_slot", level: "hard", slot: slot, group: slot,
+          tags: canon.slice(), categories: catsOf(sides), sides: sidesOf(sides),
+          why: "同時出現兩種" + label + "：" + canon.join("、") + "，只能選一個。"
+        });
+      });
+    }
+
+    // ── ② 角色旗標互斥（1girl/1boy、censored/uncensored、髮長）──
+    if (typeof sem.flagConflict === "function" && typeof sem.flagMembers === "function" &&
+        typeof sem.flagGroups === "function") {
+      sem.flagGroups().forEach(group => {
+        const present = [];
+        sem.flagMembers(group.id).forEach(member => {
+          const hit = items.find(it => it.norm === normalizeText(member));
+          if (hit) present.push(hit);
+        });
+        for (let i = 0; i < present.length; i++) {
+          for (let j = i + 1; j < present.length; j++) {
+            const c = sem.flagConflict(present[i].text, present[j].text);
+            if (!c) continue;
+            out.push({
+              kind: "flag_exclusive", level: "hard", slot: null, group: c.group,
+              tags: [present[i].text, present[j].text], categories: catsOf([present[i], present[j]]),
+              sides: sidesOf([present[i], present[j]]),
+              why: "「" + present[i].text + "」跟「" + present[j].text + "」同時出現（" + c.label + "），只能選一個。"
+            });
+          }
+        }
+      });
+    }
+
+    // ── ③ 服裝軟互斥：同一槽多件（可疊穿，所以只是提醒）────────
+    if (typeof sem.apparelSlotOf === "function") {
+      const apparel = new Map();
+      items.forEach(it => {
+        const a = sem.apparelSlotOf(it.text);
+        if (!a) return;
+        if (!apparel.has(a.slot)) apparel.set(a.slot, new Map());
+        const texts = apparel.get(a.slot);
+        if (!texts.has(it.norm)) texts.set(it.norm, []);
+        texts.get(it.norm).push(it);
+      });
+      apparel.forEach((texts, slot) => {
+        if (texts.size < 2) return;
+        const norms = Array.from(texts.keys());
+        const sides = [];
+        texts.forEach(list => sides.push(list[0]));
+        const label = sem.apparelSlotOf(sides[0].text).label;
+        const allVariant = norms.every(n => norms.some(o => o !== n && sameGarment(n, o)));
+        const detail = sides.map(it => it.text + "（" + it.source.label + "）").join("、");
+        out.push({
+          kind: "apparel_slot", level: allVariant ? "info" : "soft",
+          slot: "apparel_" + slot, group: slot,
+          tags: norms.slice(), categories: catsOf(sides), sides: sidesOf(sides),
+          why: allVariant
+            ? "「" + sides.map(it => it.text).join("」跟「") + "」是同一件" + label + "的不同說法，會一起送出。"
+            : "有 " + norms.length + " 件" + label + "同時出現：" + detail + "，可能不是你想要的。"
+        });
+      });
+    }
+
+    // ── ④ 角色設定混用：兩來源各帶一套角色設定 ──────────────────
+    if (typeof sem.attributeKindOf === "function" && typeof sem.categoryGroupOf === "function") {
+      const sources = new Map();
+      items.forEach(it => {
+        if (!sources.has(it.source.id)) sources.set(it.source.id, []);
+        sources.get(it.source.id).push(it);
+      });
+      const ids = Array.from(sources.keys());
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const A = sources.get(ids[i]), B = sources.get(ids[j]);
+          const ga = A.filter(it => sem.categoryGroupOf(it.category) === "character_settings");
+          const gb = B.filter(it => sem.categoryGroupOf(it.category) === "character_settings");
+          if (!ga.length || !gb.length) continue;
+          // 只有兩邊都帶了角色設定的外觀屬性才算「角色設定混用」；
+          // 只有一邊有（例如 LoRA 觸發詞單獨帶來整套外觀）不算混用。
+          const kindsA = new Map(), kindsB = new Map();
+          const collect = (list, into) => list.forEach(it => {
+            const k = sem.attributeKindOf(it.text);
+            if (!k) return;
+            if (!into.has(k.kind)) into.set(k.kind, { label: k.label, texts: [] });
+            const rec = into.get(k.kind);
+            if (rec.texts.indexOf(it.text) < 0) rec.texts.push(it.text);
+          });
+          collect(ga, kindsA);
+          collect(gb, kindsB);
+          const repeated = [];
+          kindsA.forEach((recA, kind) => {
+            const recB = kindsB.get(kind);
+            if (!recB) return;
+            // 兩邊是同一個詞時會被去重，不算混用
+            const same = recA.texts.length === recB.texts.length &&
+              recA.texts.every(t => recB.texts.indexOf(t) >= 0);
+            if (same) return;
+            repeated.push({ kind: kind, label: recA.label, textsA: recA.texts.slice(), textsB: recB.texts.slice() });
+          });
+          if (repeated.length) {
+            const kinds = repeated.map(r => r.kind);
+            const involved = ga.concat(gb).filter(it => {
+              const k = sem.attributeKindOf(it.text);
+              return k && kinds.indexOf(k.kind) >= 0;
+            });
+            const tags = [];
+            repeated.forEach(r => {
+              r.textsA.concat(r.textsB).forEach(t => { if (tags.indexOf(t) < 0) tags.push(t); });
+            });
+            out.push({
+              kind: "character_settings_mix", level: "soft", slot: null, group: "character_settings",
+              tags: tags, categories: catsOf(involved), sides: sidesOf(involved),
+              kinds: repeated.map(r => ({ kind: r.kind, label: r.label, a: r.textsA.slice(), b: r.textsB.slice() })),
+              why: "這次融合會同時帶入兩套角色設定：" + repeated.map(r => r.label).join("、") +
+                "都重複了，可能不是你想要的。"
+            });
+          } else if (kindsA.size > 0 && kindsB.size > 0 && !hasSharedKind(kindsA, kindsB)) {
+            // 兩邊都帶了角色設定的外觀屬性，但沒有同一種屬性重複：只能點名「兩套角色設定」
+            out.push({
+              kind: "character_settings_mix", level: "soft", slot: null, group: "character_settings",
+              tags: ga.concat(gb).map(it => it.text), categories: catsOf(ga.concat(gb)),
+              sides: sidesOf(ga.concat(gb)), kinds: [],
+              why: "這次融合會同時帶入兩套角色設定（" +
+                Array.from(kindsA.keys()).concat(Array.from(kindsB.keys())).join("、") +
+                "），可能不是你想要的。"
+            });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   const PromptComposer = {
     normalizeText,
     isQualityWord(value) { return QUALITY_WORDS.includes(normalizeText(value)); },
     qualityWords() { return QUALITY_WORDS.slice(); },
     translateWithFragments,
     derivePromptModel,
+    detectConflicts,
     compose(model, options) {
       const m = model || { positive: [], negativeRaw: "" };
       const sorted = (Array.isArray(m.positive) ? m.positive : []).filter(x => x && POSITIVE_KINDS.has(x.kind))
@@ -136,23 +373,62 @@
         Object.keys(x).forEach(key => { if (key !== "id") out[key] = Array.isArray(x[key]) ? JSON.parse(JSON.stringify(x[key])) : x[key]; });
         return out;
       });
+      // 同一個詞只留一份：一般標籤／自由文字／品質詞優先於 LoRA 觸發詞，
+      // 其餘依先出現者勝。這與舊版（觸發詞排在最後）結果一致，
+      // 只是觸發詞換到前面時不會搶走同名標籤的位置。
+      const best = new Map();
+      entries.forEach(x => {
+        if (x.disabled === true) return;
+        const key = normalizeText(x.text);
+        if (!key) return;
+        const cur = best.get(key);
+        if (!cur) { best.set(key, x); return; }
+        if (cur.kind === "lora-trigger" && x.kind !== "lora-trigger") best.set(key, x);
+      });
       const seen = new Set(), effective = [];
       entries.forEach(x => {
         if (x.disabled === true || !String(x.text || "").trim()) return;
         const key = normalizeText(x.text);
         if (!key || seen.has(key)) return;
+        if (best.get(key) !== x) return;
         seen.add(key);
         const weight = x.kind === "tag" ? x.weight : null;
         const token = weight == null || weight === 1 ? x.text : `(${x.text}:${Number(weight).toFixed(1)})`;
-        effective.push({ entryId: snapshotEntries[entries.indexOf(x)].entryId, token, order: effective.length });
+        effective.push({
+          entryId: snapshotEntries[entries.indexOf(x)].entryId, token, order: effective.length,
+          kind: x.kind, lora: x.lora == null ? null : String(x.lora)
+        });
+      });
+      // 觸發詞分組：同一批 LoRA 的觸發詞在同一個位置群組呈現，
+      // 每個詞都帶著自己的 LoRA 名稱（沿用第一階段既有的 entry.lora 欄位）。
+      const loraGroups = [], groupIndex = new Map();
+      effective.forEach(item => {
+        if (item.kind !== "lora-trigger") return;
+        const name = String(item.lora || "");
+        const key = name || "__unlabeled__";
+        let g = groupIndex.get(key);
+        if (!g) {
+          g = { name: name, words: [] };
+          groupIndex.set(key, g);
+          loraGroups.push(g);
+        }
+        g.words.push(item.token);
       });
       const pos = effective.map(x => x.token).join(", ");
       const negativeRaw = String(m.negativeRaw == null ? "" : m.negativeRaw);
       const parsed = parseNegative(negativeRaw, options && options.defaultNegative);
+      // 衝突偵測只回報，不改 pos／neg／entries／effective（既有組裝結果完全不變）
+      const conflicts = detectConflicts(entries, {
+        semantics: options && options.semantics,
+        categories: options && options.categories
+      });
       return {
         pos, neg: negativeRaw, posHash: stableHash(pos), entries, snapshotEntries, effective,
         negativeEntries: parsed.negativeEntries, effectiveNegative: parsed.effectiveNegative,
-        negativeParse: parsed.negativeParse
+        negativeParse: parsed.negativeParse,
+        conflicts: conflicts,
+        loraGroups: loraGroups,
+        loraTriggerPos: TRIGGER_POSITIONS.has(String(m.loraTriggerPos)) ? String(m.loraTriggerPos) : TRIGGER_POSITION_FRONT
       };
     }
   };

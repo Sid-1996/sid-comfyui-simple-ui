@@ -30,6 +30,7 @@ r18.json            成人標籤資料
 server.py           標準庫 HTTP 伺服器：靜態檔 + /comfy 代理 + /ws 隧道 + 所有 /api 路由
 assets/             介面圖片與 icon
 devtools/           開發者測試工具與歷史報告，不是一般使用者流程；見 devtools/README.md
+docs/               設計文件（基礎設計、架構決策）；目前為 tag-fusion-pipeline-design.md
 gen_assets.py       一次性產生介面素材的工具
 ui_control.ps1 /
 ui_panel.pyw /
