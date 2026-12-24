@@ -159,7 +159,9 @@ test("9 未知標籤：選其他分類時仍預設不勾", () => {
 
 // 10. other 不整桶替換
 test("10 已知 other 分類不得整桶替換", () => {
-  const h = [{ t: "dog", w: 1 }, { t: "sitting", w: 1 }];
+  // 2026-12-25：dog 已改判為 character（人物分類），這裡改用仍在 other 桶的
+  // 純物件標籤 apple，維持原本要驗的語意：other 分類不得整桶替換。
+  const h = [{ t: "apple", w: 1 }, { t: "sitting", w: 1 }];
   const c = [{ t: "bell", w: 1 }];
   const cs = candidates(h, c, ["other"]);
   assert.ok(cs.length >= 2);
@@ -169,7 +171,7 @@ test("10 已知 other 分類不得整桶替換", () => {
   assert.equal(r.stats.addCount, 0);
   const checked = new Set(cs.map(x => x.id));
   const r2 = plan(h, c, cs, checked);
-  assert.ok(hasKey(r2.nextSel, "bell") && !hasKey(r2.nextSel, "dog"));
+  assert.ok(hasKey(r2.nextSel, "bell") && !hasKey(r2.nextSel, "apple"));
 });
 
 // 11. 角色跨分類候選需人工選取
