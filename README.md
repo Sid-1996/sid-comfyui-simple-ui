@@ -337,9 +337,9 @@ python devtools/doctor.py
 
 ## 授權與致謝
 
-授權：Fair AI Public License 1.0-SD（詳見 `LICENSE`）。
+授權：MIT（詳見 `LICENSE`）。
 
-> 若你要 fork 或改作本專案再散布：必須附上這份授權文字與對應的原始碼、保留原作者署名，且**不得**把授權改得更嚴格。細節見 [`docs/agent-quickstart.md`](docs/agent-quickstart.md) 第 7.4 節與 [`LICENSE`](LICENSE) 全文。
+> 若你要 fork 或改作本專案再散布：保留這份授權文字與版權聲明即可。細節見 [`docs/agent-quickstart.md`](docs/agent-quickstart.md) 第 7.4 節與 [`LICENSE`](LICENSE) 全文。
 
 致謝：ComfyUI、NovelAI-tag-generator（標籤格式參考）。
 

@@ -58,7 +58,7 @@ ui_control.ps1 /
 ui_panel.pyw /
 ui_panel.ps1        開發者本機輔助控制台，含環境專屬路徑；公開使用者不要使用
 SECURITY.md         安全政策入口
-LICENSE             Fair AI Public License 1.0-SD
+LICENSE             MIT
 ```
 
 `index.html` 的實際 `<script>` 順序（修改前先確認模組相依）：

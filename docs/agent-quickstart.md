@@ -361,14 +361,12 @@ dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.
 
 ### 7.4 授權與再散布（fork／改作前必讀）
 
-本專案採 **Fair AI Public License 1.0-SD**（[`LICENSE`](../LICENSE)）。要點：
+本專案的程式碼與文件採 **MIT 授權**（[`LICENSE`](../LICENSE)）。要點：
 
-- 散布任何部分（**包含修改後的版本**）時，必須**同時附上這份授權文字與對應的原始碼**。
-- 衍生作品必須用**同一份授權**，或用「允許這份授權所允許的一切」的授權；**不得**把授權改得更嚴格。
-- 這份授權**不是自由軟體授權**（帶有與 Stable Diffusion 相容的 Prohibited Uses 條款）。要發布自己的版本，請先讀完 [`LICENSE`](../LICENSE) 全文。
-- 非模型部分（也就是本專案的程式碼與文件）也可以選擇以 **GNU AGPL 3.0 或更新版本**發布，但 No Harm 與 No Liability 條款仍然適用。
+- 可自由使用、修改、再散布，**包含商業用途**；唯一的條件是保留版權聲明與這份授權文字。
 - **要保留原作者署名與授權聲明**，不要把整份介面改名後當成自己的作品發布。
 - 生成的圖片（output）不在這份授權的涵蓋範圍內，原作者對輸出不主張任何權利。
+- 本專案的標籤詞彙沿用 Danbooru／WD14 的標籤集合；其中若含有源自 Fair AI Public License 1.0-SD 的資料，該部分資料仍依其原條款（可查 `git log` 中的歷史 `LICENSE` 版本），程式碼本身的 MIT 不代表這些資料也被改授權。
 
 ---
 
