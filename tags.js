@@ -990,6 +990,13 @@
         if (i >= 0) state.sel.splice(i, 1);
         else state.sel.push({ t, w: 1 });
         commit();
+        // commit() 已重渲染標籤：找到新節點補上 pop 動畫（CSS .tag.pop），動畫結束移除
+        const fresh = Array.from(els.tags.querySelectorAll(".tag"))
+          .find(n => n.dataset.e === t);
+        if (fresh) {
+          fresh.classList.add("pop");
+          setTimeout(() => fresh.classList.remove("pop"), 320);
+        }
       };
 
       els.search.oninput = e => {

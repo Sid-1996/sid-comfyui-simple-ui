@@ -69,6 +69,12 @@ body {
     radial-gradient(760px 520px at 12% -6%, rgba(139, 124, 255, .14), transparent 70%),
     radial-gradient(620px 460px at 96% 8%, rgba(192, 132, 252, .10), transparent 72%),
     radial-gradient(900px 700px at 50% 120%, rgba(80, 60, 160, .12), transparent 70%);
+  /* 緩慢漂移：scale >1 避免邊緣露縫；只動 transform（合成層），reduced-motion 時停用 */
+  animation: bg-drift 26s ease-in-out infinite alternate;
+}
+@keyframes bg-drift {
+  from { transform: scale(1.06) translate(0, 0); }
+  to   { transform: scale(1.12) translate(-1.5%, 1.5%); }
 }
 body::after {
   content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
@@ -255,6 +261,16 @@ h1, h2, h3, p { margin: 0; }
 .btn-primary.is-guide:hover { background: var(--accent-weak); }
 .btn-primary:disabled { opacity: .55; cursor: progress; transform: none; filter: none; }
 .btn-primary svg { width: 18px; height: 18px; }
+/* 主生成鈕就緒態（有內容、非 is-guide、啟用中）：呼吸光暈，只動 box-shadow，
+   不碰 transform，避免與 hover/active 位移衝突；paused 時（生成中 disabled）自動停 */
+#go:not(.is-guide):not(:disabled) { animation: go-breathe 2.6s ease-in-out infinite; }
+@keyframes go-breathe {
+  0%, 100% { box-shadow: var(--glow), inset 0 1px 0 rgba(255, 255, 255, .28); }
+  50% {
+    box-shadow: 0 12px 38px -8px rgba(139, 124, 255, .95), 0 0 0 5px rgba(139, 124, 255, .13),
+      inset 0 1px 0 rgba(255, 255, 255, .28);
+  }
+}
 
 /* ── 6. 左：標籤庫 ───────────────────────────────────────── */
 /* 固定：搜尋列 + 工具列 + 分類導航；捲動：標籤內容；固定：提示詞／動作 */
@@ -500,9 +516,17 @@ h1, h2, h3, p { margin: 0; }
   color: var(--muted);
   font: 500 12px/1.35 var(--font);
   cursor: pointer;
-  transition: background var(--dur), border-color var(--dur), color var(--dur);
+  transition: background var(--dur), border-color var(--dur), color var(--dur), transform var(--dur);
 }
+.tag:active { transform: scale(.95); }
 .tag:hover { background: var(--surface-2); border-color: var(--border-2); color: var(--text); }
+/* 點擊後由 tags.js 在重渲染的新節點加 .pop：縮一下再彈回（只動 transform，不改尺寸） */
+.tag.pop { animation: tag-pop .3s cubic-bezier(.2, .8, .3, 1); }
+@keyframes tag-pop {
+  0% { transform: scale(.92); }
+  55% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
 /* 收藏星號：寬度永遠保留，hover 只改透明度 → chip 尺寸與排列不因 hover 改變 */
 .tag-fav {
   flex: none; width: 11px; min-width: 11px;
@@ -640,11 +664,30 @@ h1, h2, h3, p { margin: 0; }
   padding: 20px 40px;
   text-align: center;
 }
+.prog-art-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  margin-bottom: 2px;
+  filter: drop-shadow(0 0 40px rgba(139, 124, 255, .35));
+  animation: float 5s ease-in-out infinite;
+}
 .prog-art {
   height: clamp(120px, 19vh, 190px);
   width: auto;
-  margin-bottom: 2px;
-  filter: drop-shadow(0 0 40px rgba(139, 124, 255, .35));
+}
+/* 掃描光帶：由上往下掃過讀取圖，掃完在底部停頓再重掃；用 transform 位移不觸發 layout */
+.scanline {
+  position: absolute; left: 4%; right: 4%; top: 0; height: 36%;
+  background: linear-gradient(180deg, rgba(192, 132, 252, 0),
+    rgba(192, 132, 252, .28) 55%, rgba(139, 124, 255, .5) 82%, rgba(139, 124, 255, 0));
+  transform: translateY(-115%);
+  animation: scan-sweep 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes scan-sweep {
+  0% { transform: translateY(-115%); }
+  55%, 100% { transform: translateY(295%); }
 }
 .ring { position: relative; width: 154px; height: 154px; }
 .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
@@ -692,8 +735,12 @@ h1, h2, h3, p { margin: 0; }
   animation: shot-in .35s ease both;
 }
 @keyframes shot-in {
-  from { opacity: 0; transform: translateY(8px) scale(.99); }
+  from { opacity: 0; transform: translateY(8px) scale(.99); filter: blur(12px) saturate(.35); }
 }
+/* 多張時錯落顯影（both 填充：延遲期間維持起始幀，不閃現） */
+.results .shot:nth-child(2) { animation-delay: .09s; }
+.results .shot:nth-child(3) { animation-delay: .18s; }
+.results .shot:nth-child(4) { animation-delay: .27s; }
 .shot img {
   width: auto; height: auto;
   max-width: 100%;
@@ -2150,7 +2197,9 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 }
 @media (prefers-reduced-motion: reduce) {
   .workspace, .settings .set-head, .settings .set-body, .settings .set-foot { transition: none; }
-  .empty-art, .status-pill .dot, .shot, .toast, .lightbox, .modal { animation: none !important; }
+  .empty-art, .status-pill .dot, .shot, .toast, .lightbox, .modal,
+  .bg-glow, .tag.pop, .prog-art-wrap, .scanline, #go { animation: none !important; }
+  .scanline { display: none; }
   .shot img, .btn, .thumb, .tag { transition: none; }
 }
 

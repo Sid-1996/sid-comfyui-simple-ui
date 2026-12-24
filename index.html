@@ -138,7 +138,10 @@
         </div>
 
         <div id="stageProgress" class="stage-progress" hidden>
-          <img class="prog-art" src="/assets/stage-loading.webp" alt="" onerror="this.style.visibility='hidden'">
+          <div class="prog-art-wrap">
+            <img class="prog-art" src="/assets/stage-loading.webp" alt="" onerror="this.style.visibility='hidden'">
+            <span class="scanline" aria-hidden="true"></span>
+          </div>
           <div class="ring">
             <svg viewBox="0 0 120 120" aria-hidden="true">
               <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
