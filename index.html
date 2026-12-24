@@ -280,6 +280,9 @@
 
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
+<!-- ── 生成前衝突提示（可摺疊、可關閉；只是提醒，不擋生成） ── -->
+<div id="conflictPanel" class="cn-panel" role="status" aria-live="polite" hidden></div>
+
 <!-- ── 大圖 ──────────────────────────────────────────── -->
 <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="大圖檢視" tabindex="-1" hidden>
   <div class="lb-top">
@@ -482,6 +485,8 @@
 <script src="/lora_migration.js"></script>
 <script src="/tag_semantics.js"></script>
 <script src="/smart_swap_core.js"></script>
+<script src="/conflict_action_core.js"></script>
+<script src="/conflict_notice.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

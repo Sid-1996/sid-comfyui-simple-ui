@@ -389,7 +389,9 @@
     const posEl = $("pos") || {};
     const negEl = $("neg") || {};
     const model = window.PromptComposer.derivePromptModel({
-      sel: Array.isArray(selected) ? selected : window.Tags.snapshot(), extra: posEl.value || "", loras: S.loras,
+      sel: Array.isArray(selected) ? selected : window.Tags.snapshot(), extra: posEl.value || "",
+      // 衝突處理器「本次不帶入」的觸發詞只在這裡被濾掉，不改 ui.loras 持久設定
+      loras: conflictLorasForPrompt(S.loras),
       qualityTags: S.settings.quality === true, negativeRaw: negEl.value == null ? "" : negEl.value,
       loraTriggerPos: S.settings.loraTriggerPos === "end" ? "end" : "front"
     }, { Dict: window.Dict });
@@ -1246,43 +1248,295 @@
   /* ── 生成前衝突提示（只提示，不阻擋生成）────────────────────
    * 第一階段只做偵測與說明：不刪標籤、不改提示詞、不擋生成，
    * 使用者自己決定要不要調整。
-   * 卡片沿用既有 .toast 樣式（不動 app.css、不改主流程版面）。
+   * 呈現交給純資料層 window.ConflictNotice：hard 置頂、soft 摺疊成展開區塊、
+   * info 收成一行；標籤與來源各只出現一次。
+   * 這是一張可摺疊、可關閉的卡片（內容比 toast 長，toast 承載不住）。
+   *
+   * 一鍵處理（逐顆確認，不做批次全自動）：
+   *   - 自選標籤（source=sel）可以真的移除 → Tags.removeTags()（只寫 sel）
+   *   - LoRA 觸發詞（source=lora:*）不能移除 → 只做「本次生成不再帶入」
+   *     （記憶體抑制表，不改 ui.loras 持久設定）
+   *   - 復原資料只留記憶體（重新整理就消失，不新增 localStorage key）
+   *   - 寫入一律 fail-closed：失敗不動記憶體，提示「沒有改動」
    */
-  let conflictNoticeEl = null;
+  const CNF = {
+    undo: null,        // ConflictActionCore.undoStack()
+    suppress: {},      // { loraName: { normalizedTrigger: true } }（只在記憶體）
+    kept: {},          // { sideKey: true }（已保留的那一側）
+    active: null,      // { key }（目前展開動作的晶片；key 是穩定指紋，重算後仍指向同一件事）
+    note: null,        // { title, lines }（來源說明）
+    log: [],           // 最近幾筆處理紀錄
+    collapsed: false,  // 使用者按「收合」後維持收起，直到自己按「展開」（重畫不得翻掉）
+    softOpen: false,   // soft 摺疊區塊是否展開（重畫不得翻掉）
+    dismissed: false   // 使用者按 ✕ 關閉後不再自動跳出
+  };
+  // 面板最後一次畫出來的 HTML：內容沒變就不重畫，免得捲動位置與摺疊狀態被洗掉
+  let cnLastHtml = "";
+  // 面板最後一次重算用的衝突清單：晶片的 ci／si 要對應到它
+  let cnLastList = [];
 
+  function conflictCore() { return window.ConflictActionCore || null; }
+
+  // 只影響這次組裝：把被抑制的觸發詞從 LoRA 清單拿掉（不改 ui.loras 持久設定）
+  function conflictLorasForPrompt(items) {
+    const core = conflictCore();
+    if (!core || !CNF.suppress || !Object.keys(CNF.suppress).length) return items;
+    return core.filterLoras(items, CNF.suppress);
+  }
+
+  // 目前提示詞的衝突清單（純記憶體運算，不寫任何資料）
+  function conflictListNow() {
+    try {
+      const sel = window.Tags.snapshot();
+      const composed = composeCurrentPrompt(sel);
+      return composed.result.conflicts || [];
+    } catch (e) { return []; }
+  }
+
+  function conflictLog(line) {
+    CNF.log.push(String(line || ""));
+    if (CNF.log.length > 8) CNF.log.shift();
+  }
+
+  // 重畫衝突卡（conflicts 為 null 時用目前的提示詞重算）
+  function renderConflictPanel(conflicts) {
+    const panel = $("conflictPanel");
+    const CN = window.ConflictNotice;
+    const core = conflictCore();
+    if (!panel || !CN || !core) return;
+    const list = Array.isArray(conflicts) ? conflicts : conflictListNow();
+    if (!list.length) {
+      panel.innerHTML = "";
+      panel.hidden = true;
+      panel.classList.toggle("cn-collapsed", !!CNF.collapsed);
+      cnLastHtml = "";
+      cnLastList = [];
+      CNF.active = null;
+      return;
+    }
+    cnLastList = list;
+    const keptSides = {}, pendingSides = {}, actions = {};
+    list.forEach(function (c, ci) {
+      const sides = Array.isArray(c.sides) ? c.sides : [];
+      const keptHere = sides.some(function (s, si) { return CNF.kept[core.sideKey(c, ci, si)]; });
+      sides.forEach(function (s, si) {
+        const key = ci + ":" + si;
+        if (CNF.kept[core.sideKey(c, ci, si)]) keptSides[key] = true;
+        else if (keptHere) pendingSides[key] = true;
+        actions[key] = core.sideActions(c, s);
+      });
+    });
+    // 展開中的動作列要用「穩定指紋」找回：重算後衝突順序會變，索引不一定還在原位
+    let active = null;
+    list.forEach(function (c, ci) {
+      (c.sides || []).forEach(function (s, si) {
+        if (CNF.active && CNF.active.key === core.sideKey(c, ci, si)) active = { ci: ci, si: si };
+      });
+    });
+    const model = CN.buildModel(list, {
+      active: active,
+      keptSides: keptSides,
+      pendingSides: pendingSides,
+      actions: actions,
+      undoLabel: CNF.undo && CNF.undo.size() ? "復原上一步" : null,
+      log: CNF.log.slice(-3),
+      note: CNF.note,
+      collapsed: CNF.collapsed,
+      softOpen: CNF.softOpen
+    });
+    const html = CN.renderHTML(model);
+    // 內容沒變就不重畫：每次重算都換掉 innerHTML 會讓捲動位置與摺疊狀態跳動（看起來像卡片自己縮放）
+    if (cnLastHtml !== html) {
+      const oldBody = panel.querySelector(".cn-body");
+      const keepScroll = oldBody ? oldBody.scrollTop : 0;
+      panel.innerHTML = html;
+      cnLastHtml = html;
+      const newBody = panel.querySelector(".cn-body");
+      if (newBody && keepScroll) newBody.scrollTop = keepScroll;
+    }
+    panel.hidden = false;
+    // 收合狀態由 CNF 決定：重畫不得把使用者按下的收合翻回來
+    panel.classList.toggle("cn-collapsed", !!CNF.collapsed);
+  }
+
+  // 生成前呈現（沿用既有呼叫點：只提示，不擋生成）
   function showConflictNotice(conflicts) {
-    const list = Array.isArray(conflicts) ? conflicts : [];
-    if (conflictNoticeEl) { conflictNoticeEl.remove(); conflictNoticeEl = null; }
-    if (!list.length) return;
-    const box = $("toasts");
-    if (!box) return;
-    const hard = list.filter(c => c.level === "hard").length;
-    const title = hard
-      ? "生成前提醒：這次的標籤有 " + hard + " 處直接打架（只是提醒，不會擋生成）"
-      : "生成前提醒：這次的標籤有 " + list.length + " 處可能不是你想要的（只是提醒，不會擋生成）";
-    const rows = list.map(c => {
-      const kind = c.level === "hard" ? "直接打架" : (c.level === "info" ? "小提醒" : "可能重複");
-      const tags = (c.tags || []).map(t => esc(t)).join("、");
-      const srcs = Array.from(new Set((c.sides || []).map(s => s.sourceLabel)));
-      const src = srcs.length ? "　來源：" + srcs.map(s => esc(s)).join("、") : "";
-      return '<div><b>' + kind + "</b>：" + esc(c.why || "") +
-        (tags ? ' <span class="meta">（' + tags + "）</span>" : "") + esc(src) + "</div>";
-    }).join("");
-    const el = document.createElement("div");
-    el.className = "toast warn";
-    el.id = "conflictNotice";
-    el.setAttribute("role", "status");
-    el.style.flexDirection = "column";
-    el.style.alignItems = "flex-start";
-    el.style.gap = "6px";
-    el.style.maxWidth = "620px";
-    el.style.textAlign = "left";
-    el.innerHTML = "<div><b>" + esc(title) + "</b></div>" + rows +
-      '<button type="button" class="btn btn-ghost btn-sm" data-conflict-close>知道了</button>';
-    box.appendChild(el);
-    conflictNoticeEl = el;
-    const close = el.querySelector("[data-conflict-close]");
-    if (close) close.onclick = () => { el.remove(); if (conflictNoticeEl === el) conflictNoticeEl = null; };
+    CNF.dismissed = false;
+    CNF.note = null;
+    renderConflictPanel(conflicts);
+  }
+
+  // 選取改變後即時重算（讓使用者在按生成前就能處理衝突）
+  let conflictRefreshTimer = null;
+  function scheduleConflictRefresh() {
+    if (conflictRefreshTimer) clearTimeout(conflictRefreshTimer);
+    conflictRefreshTimer = setTimeout(function () {
+      conflictRefreshTimer = null;
+      if (CNF.dismissed) return;
+      if (S && S.running) return;
+      renderConflictPanel(null);
+    }, 150);
+  }
+
+  // 動作：保留這個
+  function conflictKeep(conflict, ci, si) {
+    const core = conflictCore();
+    const side = (conflict.sides || [])[si];
+    if (!core || !side) return;
+    CNF.kept[core.sideKey(conflict, ci, si)] = true;
+    CNF.note = { title: "已保留「" + side.tag + "」",
+      lines: ["對面的標籤已標成「待處理」；想改的話，點它再選一個動作。"] };
+    conflictLog("保留「" + side.tag + "」");
+    renderConflictPanel(null);
+  }
+
+  // 動作：查看來源（純資訊，不改任何資料）
+  function conflictSource(conflict, si) {
+    const core = conflictCore();
+    const side = (conflict.sides || [])[si];
+    if (!core || !side) return;
+    const info = core.sourceInfo(conflict, side);
+    CNF.note = { title: info.title, lines: info.lines };
+    conflictLog("查看來源：" + side.tag);
+    renderConflictPanel(null);
+  }
+
+  // 動作：移除自選標籤（只寫 sel；失敗不動記憶體）
+  function conflictRemoveSel(tag) {
+    const T = window.Tags;
+    const before = T.selectionRaw();
+    if (!before.ok) { toast("讀不到目前的選取，沒有改動", "warn", 6000); return; }
+    const memSel = T.snapshot();
+    const r = T.removeTags([tag]);
+    if (!r.ok) { toast("瀏覽器儲存無法寫入，沒有改動", "err", 7000); return; }
+    if (!r.removed) { toast("「" + tag + "」不在你的選取裡，沒有改動", "warn", 6000); return; }
+    CNF.undo.push({ type: "sel", label: "移除「" + tag + "」", raw: before.value, memSel: memSel, after: r.raw });
+    CNF.note = null;
+    CNF.active = null;
+    conflictLog("已移除「" + tag + "」");
+    toast("已移除「" + tag + "」；下一次生成會用新的設定", "ok", 5000);
+    renderConflictPanel(null);
+  }
+
+  // 動作：LoRA 觸發詞「本次生成不再帶入」（只留記憶體，不改 ui.loras）
+  function conflictSuppress(side) {
+    const core = conflictCore();
+    const name = core ? core.loraName(side) : "";
+    if (!core || !name) { toast("這個來源不能只本次不帶入，沒有改動", "warn", 6000); return; }
+    const prev = core.isSuppressed(CNF.suppress, name, side.tag);
+    CNF.suppress = core.setSuppress(CNF.suppress, name, side.tag);
+    CNF.undo.push({ type: "lora", label: "本次不帶入「" + side.tag + "」", name: name, tag: side.tag, prev: prev });
+    CNF.note = null;
+    CNF.active = null;
+    conflictLog("本次生成不再帶入「" + side.tag + "」");
+    toast("本次生成不再帶入這個觸發詞；之後要到 LoRA 設定才會永久改掉", "ok", 6500);
+    renderConflictPanel(null);
+  }
+
+  // 動作入口
+  function applyConflictAction(actionId, ci, si) {
+    const core = conflictCore();
+    if (!core) return;
+    const list = cnLastList.length ? cnLastList : conflictListNow();
+    const conflict = list[ci];
+    if (!conflict) return;
+    const side = (conflict.sides || [])[si];
+    if (!side) return;
+    if (actionId === "keep") conflictKeep(conflict, ci, si);
+    else if (actionId === "source") conflictSource(conflict, si);
+    else if (actionId === "remove") conflictRemoveSel(side.tag);
+    else if (actionId === "suppress") conflictSuppress(side);
+  }
+
+  // 復原上一步（只在記憶體；失敗不動記憶體）
+  function undoConflictAction() {
+    const core = conflictCore();
+    const T = window.Tags;
+    const entry = CNF.undo ? CNF.undo.peek() : null;
+    if (!entry) { toast("沒有可復原的動作", "warn", 4000); return; }
+    if (entry.type === "sel") {
+      const cur = T.selectionRaw();
+      if (!cur.ok) { toast("讀不到目前的選取，沒有改動", "err", 6000); return; }
+      if (entry.after && cur.value !== entry.after) {
+        toast("其他分頁已改過選取，為避免蓋掉你的變更，這次不復原", "warn", 8000);
+        return;
+      }
+      const r = T.restoreSelectionRaw(entry.raw, entry.memSel);
+      if (!r.ok) { toast("回復失敗，選取維持原狀", "err", 7000); return; }
+    } else if (entry.type === "lora") {
+      CNF.suppress = entry.prev
+        ? core.setSuppress(CNF.suppress, entry.name, entry.tag)
+        : core.clearSuppress(CNF.suppress, entry.name, entry.tag);
+    }
+    CNF.undo.pop();
+    CNF.active = null;
+    CNF.note = null;
+    conflictLog("已復原：" + entry.label);
+    toast("已復原：" + entry.label, "ok", 5000);
+    renderConflictPanel(null);
+  }
+
+  // 卡片互動（事件委派，只綁一次）
+  function bindConflictPanel() {
+    const panel = $("conflictPanel");
+    if (!panel || panel.dataset.cnBound === "1") return;
+    panel.dataset.cnBound = "1";
+    // soft 摺疊區塊的展開狀態也要記下來：重畫會重建 <details>，
+    // 不記的話使用者展開的區塊會在下次重算時自己縮回去。
+    panel.addEventListener("toggle", function (ev) {
+      const t = ev.target;
+      if (!t || !t.closest) return;
+      if (!t.closest("details.cn-details")) return;
+      const open = !!t.open;
+      // 狀態沒變就不動：重畫後重建的 <details> 也會再發一次 toggle，不能因此反覆重畫
+      if (CNF.softOpen === open) return;
+      CNF.softOpen = open;
+      cnLastHtml = "";   // 下次重畫要依新的展開狀態重建
+    }, true);
+    panel.addEventListener("click", function (ev) {
+      const t = ev.target;
+      if (!t || !t.closest) return;
+      const chip = t.closest(".cn-chip-act");
+      if (chip) {
+        const ci = Number(chip.dataset.ci), si = Number(chip.dataset.si);
+        const core = conflictCore();
+        const c = cnLastList[ci];
+        if (!core || !c) return;
+        // 用穩定指紋記住是哪一顆晶片：重算後衝突順序變了，動作列也不會跳到別列
+        const key = core.sideKey(c, ci, si);
+        CNF.active = (CNF.active && CNF.active.key === key) ? null : { key: key };
+        CNF.note = null;
+        renderConflictPanel(null);
+        return;
+      }
+      const act = t.closest("[data-act]");
+      if (act) {
+        applyConflictAction(act.dataset.act, Number(act.dataset.ci), Number(act.dataset.si));
+        return;
+      }
+      if (t.closest("[data-cn-undo]")) { undoConflictAction(); return; }
+      const toggle = t.closest("[data-cn-toggle]");
+      if (toggle) {
+        // 收合狀態存在 CNF：重畫（renderConflictPanel）時必須沿用，不能被翻回來
+        CNF.collapsed = !CNF.collapsed;
+        panel.classList.toggle("cn-collapsed", CNF.collapsed);
+        toggle.textContent = CNF.collapsed ? "展開" : "收合";
+        toggle.setAttribute("aria-expanded", String(!CNF.collapsed));
+        cnLastHtml = "";   // 下次重畫時按鈕文字要跟著狀態走
+        return;
+      }
+      if (t.closest("[data-cn-close]")) {
+        CNF.dismissed = true;
+        CNF.collapsed = false;
+        CNF.softOpen = false;
+        CNF.active = null;
+        cnLastHtml = "";
+        cnLastList = [];
+        panel.innerHTML = "";
+        panel.classList.toggle("cn-collapsed", !!CNF.collapsed);
+        panel.hidden = true;
+      }
+    });
   }
 
   async function generate() {
@@ -7469,6 +7723,11 @@
     $("btnCancel").onclick = () => cancel();
     $("btnClear").onclick = () => { window.Tags.clear(); updateWarn(); syncGo(); };
     $("btnPreview").onclick = showPromptModal;
+    // 衝突卡：事件委派 + 選取改變後即時重算（讓使用者按生成前就能處理衝突）
+    CNF.undo = conflictCore() ? conflictCore().undoStack() : null;
+    bindConflictPanel();
+    window.addEventListener("tags:change", scheduleConflictRefresh);
+    renderConflictPanel(null);
     $("btnHelp").onclick = showHelp;
     // 圖片反推（WD14）
     $("btnReverse").onclick = openReverse;

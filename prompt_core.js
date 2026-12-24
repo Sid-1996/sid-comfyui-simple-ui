@@ -176,6 +176,37 @@
     return a !== b && (a.endsWith(" " + b) || b.endsWith(" " + a));
   }
 
+  // 泛稱（jewelry、hair ornament…）：泛稱＋具體配件不算「多件打架」，
+  // 只算同一類的不同寫法。索引鍵是正規化後的標籤。
+  var UMBRELLA_TAGS = {
+    "jewelry": 1, "jewelries": 1, "accessory": 1, "accessories": 1,
+    "ornament": 1, "hair ornament": 1, "hair accessories": 1, "headwear": 1
+  };
+
+  // 兩個詞是不是「真的互斥」：只有互斥 slot、旗標互斥、整套服裝才算。
+  // 配件、單件服裝、髮型可以並存 → 不算互斥（否則會把「配件重複」講成「兩套角色設定」）。
+  function isExclusivePair(a, b, sem) {
+    if (!sem) return false;
+    if (typeof sem.slotOf === "function") {
+      const sa = sem.slotOf(a), sb = sem.slotOf(b);
+      if (sa && sb && sa.exclusive === true && sa.slot === sb.slot && sa.canonical !== sb.canonical) return true;
+    }
+    if (typeof sem.flagConflict === "function" && sem.flagConflict(a, b)) return true;
+    if (typeof sem.apparelSlotOf === "function") {
+      const aa = sem.apparelSlotOf(a), ab = sem.apparelSlotOf(b);
+      if (aa && ab && aa.slot === ab.slot && aa.level === "set") return true;
+    }
+    return false;
+  }
+
+  // 在來源清單裡找到某個標籤
+  function findItem(list, text) {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].text === text) return list[i];
+    }
+    return null;
+  }
+
   // 兩個來源帶的屬性種類有沒有交集（同一種屬性兩邊都有 → 走「重複」分支）
   function hasSharedKind(a, b) {
     const keys = Array.from(a.keys());
@@ -226,8 +257,9 @@
         const label = sem.slotOf(sides[0].text).label || slot;
         out.push({
           kind: "exclusive_slot", level: "hard", slot: slot, group: slot,
+          title: label,
           tags: canon.slice(), categories: catsOf(sides), sides: sidesOf(sides),
-          why: "同時出現兩種" + label + "：" + canon.join("、") + "，只能選一個。"
+          why: "同一個角色不可能同時有兩種" + label + "，只能選一個。"
         });
       });
     }
@@ -247,9 +279,10 @@
             if (!c) continue;
             out.push({
               kind: "flag_exclusive", level: "hard", slot: null, group: c.group,
+              title: c.label,
               tags: [present[i].text, present[j].text], categories: catsOf([present[i], present[j]]),
               sides: sidesOf([present[i], present[j]]),
-              why: "「" + present[i].text + "」跟「" + present[j].text + "」同時出現（" + c.label + "），只能選一個。"
+              why: c.label + "只能選一個，現在同時出現兩種寫法。"
             });
           }
         }
@@ -274,14 +307,20 @@
         texts.forEach(list => sides.push(list[0]));
         const label = sem.apparelSlotOf(sides[0].text).label;
         const allVariant = norms.every(n => norms.some(o => o !== n && sameGarment(n, o)));
-        const detail = sides.map(it => it.text + "（" + it.source.label + "）").join("、");
+        // 泛稱（jewelry、hair ornament…）＋具體配件不算「多件打架」，只算同一類的不同寫法。
+        const hasUmbrella = sides.some(it => UMBRELLA_TAGS[normalizeText(it.text)]);
+        const level = allVariant ? "info" : (hasUmbrella ? "info" : "soft");
         out.push({
-          kind: "apparel_slot", level: allVariant ? "info" : "soft",
+          kind: "apparel_slot", level: level,
           slot: "apparel_" + slot, group: slot,
+          title: label,
+          variant: allVariant ? "same_garment" : (hasUmbrella ? "umbrella" : "multiple"),
           tags: norms.slice(), categories: catsOf(sides), sides: sidesOf(sides),
           why: allVariant
-            ? "「" + sides.map(it => it.text).join("」跟「") + "」是同一件" + label + "的不同說法，會一起送出。"
-            : "有 " + norms.length + " 件" + label + "同時出現：" + detail + "，可能不是你想要的。"
+            ? "同一件" + label + "的不同說法，會一起送出。"
+            : (hasUmbrella
+              ? "都屬於" + label + "，會一起送出。"
+              : "同一個位置同時出現 " + norms.length + " 件" + label + "。")
         });
       });
     }
@@ -323,31 +362,63 @@
             repeated.push({ kind: kind, label: recA.label, textsA: recA.texts.slice(), textsB: recB.texts.slice() });
           });
           if (repeated.length) {
-            const kinds = repeated.map(r => r.kind);
-            const involved = ga.concat(gb).filter(it => {
-              const k = sem.attributeKindOf(it.text);
-              return k && kinds.indexOf(k.kind) >= 0;
-            });
-            const tags = [];
-            repeated.forEach(r => {
-              r.textsA.concat(r.textsB).forEach(t => { if (tags.indexOf(t) < 0) tags.push(t); });
-            });
-            out.push({
-              kind: "character_settings_mix", level: "soft", slot: null, group: "character_settings",
-              tags: tags, categories: catsOf(involved), sides: sidesOf(involved),
-              kinds: repeated.map(r => ({ kind: r.kind, label: r.label, a: r.textsA.slice(), b: r.textsB.slice() })),
-              why: "這次融合會同時帶入兩套角色設定：" + repeated.map(r => r.label).join("、") +
-                "都重複了，可能不是你想要的。"
-            });
+            // 只把「真的互斥」的屬性算成角色設定混用：配件、單件服裝、髮型可以並存，
+            // 那種重複不算「兩套角色設定」，交回各自的軟提醒（apparel_slot）處理。
+            // 只列真正互斥的屬性（配件、單件服裝、髮型可以並存，不算）。
+            const exclusive = repeated.filter(r => r.textsA.some(t =>
+              r.textsB.some(u => isExclusivePair(t, u, sem))));
+            // 已經被硬衝突（exclusive_slot／flag_exclusive）講清楚的屬性不再重複點名，
+            // 免得同一件事在卡片上出現兩次；若全部都講過了，這一列就不必再出現。
+            const covered = function (kind) {
+              return out.some(function (c) {
+                if (c.level !== "hard") return false;
+                if (c.kind === "exclusive_slot" && c.slot === kind) return true;
+                if (c.kind === "flag_exclusive" && c.group === kind) return true;
+                return false;
+              });
+            };
+            const fresh = exclusive.filter(r => !covered(r.kind));
+            if (exclusive.length && fresh.length) {
+              const kinds = exclusive.map(r => r.kind);
+              const involved = ga.concat(gb).filter(it => {
+                const k = sem.attributeKindOf(it.text);
+                return k && kinds.indexOf(k.kind) >= 0;
+              });
+              const tags = [];
+              exclusive.forEach(r => {
+                r.textsA.concat(r.textsB).forEach(t => { if (tags.indexOf(t) < 0) tags.push(t); });
+              });
+              out.push({
+                kind: "character_settings_mix", level: "soft", slot: null, group: "character_settings",
+                title: "兩套角色設定",
+                tags: tags, categories: catsOf(involved), sides: sidesOf(involved),
+                kinds: exclusive.map(r => ({ kind: r.kind, label: r.label, a: r.textsA.slice(), b: r.textsB.slice() })),
+                repeatedKinds: repeated.map(r => ({ kind: r.kind, label: r.label })),
+                why: "兩個來源各帶一套角色設定，其中" +
+                  fresh.map(r => r.label).join("、") + "互相衝突，只能選一個。"
+              });
+            }
+            // 只有可以並存的重複（配件、單件服裝）→ 不列這一列，避免把配件重複講成兩套角色設定
           } else if (kindsA.size > 0 && kindsB.size > 0 && !hasSharedKind(kindsA, kindsB)) {
-            // 兩邊都帶了角色設定的外觀屬性，但沒有同一種屬性重複：只能點名「兩套角色設定」
+            // 兩邊都帶了角色設定的外觀屬性，但沒有同一種屬性重複：點名「兩套角色設定」即可。
+            // 每個屬性只列一個代表詞，避免整串標籤被重列一遍。
+            const kindIds = Array.from(new Set(Array.from(kindsA.keys()).concat(Array.from(kindsB.keys()))));
+            const involved = [];
+            kindIds.forEach(function (kind) {
+              const ra = kindsA.get(kind), rb = kindsB.get(kind);
+              const ia = ra && ra.texts.length ? findItem(ga, ra.texts[0]) : null;
+              const ib = rb && rb.texts.length ? findItem(gb, rb.texts[0]) : null;
+              if (ia) involved.push(ia);
+              if (ib) involved.push(ib);
+            });
+            const labels = kindIds.map(kind => (kindsA.get(kind) || kindsB.get(kind)).label);
             out.push({
               kind: "character_settings_mix", level: "soft", slot: null, group: "character_settings",
-              tags: ga.concat(gb).map(it => it.text), categories: catsOf(ga.concat(gb)),
-              sides: sidesOf(ga.concat(gb)), kinds: [],
-              why: "這次融合會同時帶入兩套角色設定（" +
-                Array.from(kindsA.keys()).concat(Array.from(kindsB.keys())).join("、") +
-                "），可能不是你想要的。"
+              title: "兩套角色設定",
+              tags: involved.map(it => it.text), categories: catsOf(involved),
+              sides: sidesOf(involved), kinds: [],
+              why: "兩個來源各帶了一套角色設定（" + labels.join("、") +
+                "），出圖可能只會用到其中一套。"
             });
           }
         }

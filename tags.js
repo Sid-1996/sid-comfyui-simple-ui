@@ -1181,6 +1181,29 @@
       return { ok: true, raw: text };
     },
 
+    /**
+     * 最小範圍移除標籤：只寫 sel 這個 key，不動排序模式與其他 key。
+     * 以 localStorage 的 sel 原始內容為基準（跨分頁安全），
+     * 其他標籤的順序與權重原樣保留；同一個詞有多筆時全部移除。
+     * 回傳 { ok, removed, raw, before }：失敗時 ok=false 且不動記憶體。
+     */
+    removeTags(tags) {
+      const list = Array.isArray(tags) ? tags : (tags ? [tags] : []);
+      const want = list.map(t => String(t == null ? "" : t).trim()).filter(Boolean);
+      if (!want.length) return { ok: true, removed: [], raw: null, before: null };
+      const raw = this.selectionRaw();
+      if (!raw.ok) return { ok: false, removed: 0, raw: null, before: null, error: raw.error || "讀不到選取" };
+      let stored = [];
+      try { const v = JSON.parse(raw.value || "[]"); if (Array.isArray(v)) stored = v; }
+      catch (e) { return { ok: false, removed: 0, raw: raw.value, before: null, error: "選取資料格式看不懂" }; }
+      const next = stored.filter(s => !want.includes(String((s && s.t) || "").trim()));
+      const removed = stored.length - next.length;
+      if (!removed) return { ok: true, removed: 0, raw: raw.value, before: stored };
+      const r = this.replaceSelection(next);
+      if (!r.ok) return { ok: false, removed: 0, raw: r.raw, before: stored, error: r.error };
+      return { ok: true, removed: removed, raw: r.raw, before: stored };
+    },
+
     /** 增量加入標籤：不清空、不替換既有選取。回傳實際加入的數量。 */
     addTags(tags) {
       const list = Array.isArray(tags) ? tags : (tags ? [tags] : []);

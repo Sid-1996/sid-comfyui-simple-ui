@@ -231,9 +231,25 @@
       label: "腰部配件", level: "piece",
       tags: ["belt", "sash", "obi", "apron"]
     },
+    ear_ornament: {
+      label: "耳飾", level: "piece",
+      tags: ["earrings", "earring", "ear cuff"]
+    },
+    leg_ornament: {
+      label: "腿部飾物", level: "piece",
+      tags: ["thigh strap", "thigh ribbon", "garter", "garter belt", "leg ribbon"]
+    },
+    ankle_ornament: {
+      label: "腳踝飾物", level: "piece",
+      tags: ["anklet", "ankle bracelet", "ankle ribbon"]
+    },
+    jewelry: {
+      label: "珠寶", level: "piece",
+      tags: ["jewelry", "jewelries", "gemstone", "brooch"]
+    },
     misc_accessory: {
       label: "其他配件", level: "piece",
-      tags: ["earrings", "anklet", "badge", "jewelry", "thigh strap"]
+      tags: ["badge", "keychain"]
     }
   };
 
@@ -285,7 +301,8 @@
       slots: ["outfit_set", "top", "bottom", "outer", "sleeves", "legwear", "footwear"] },
     { kind: "accessory", label: "配件",
       slots: ["headwear", "hair_accessory", "neckwear", "wristwear", "facewear",
-        "waistwear", "misc_accessory"] }
+        "waistwear", "ear_ornament", "leg_ornament", "ankle_ornament",
+        "jewelry", "misc_accessory"] }
   ];
 
   /* ── 分類群組（category groups）─────────────────────────────
