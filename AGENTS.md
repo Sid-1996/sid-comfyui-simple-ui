@@ -101,7 +101,7 @@ dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.
 | 9 | `tag_semantics.js` | 語意基礎：`normalize()`／`canonical()`／`aliasesOf()`／`slotOf()`／`isExclusive()`／`conflict()`／`canResolveConflict()`／`sourcePolicy()`／`version()` | `window.TagSemantics`（`Object.freeze`） | 無（純資料層） |
 | 10 | `smart_swap_core.js` | 換角 planner：替換／新增／保留／待確認分類、角色數量與身分錨點閘門、逐項選擇、fingerprint | `window.SmartSwapCore`（`version`／`norm`／`planCharacterSwap`／`buildApplyView`／`fingerprint`） | `TagCategories`、`TagSemantics`（皆為選用，缺席時保守） |
 | 11 | `conflict_action_core.js` | 衝突處理純邏輯：穩定指紋（`fingerprint()`／`sideKey()`）、每側可做動作與來源說明、`planRemove()`、LoRA 觸發詞抑制表、記憶體復原堆疊 | `window.ConflictActionCore`（`Object.freeze`） | `TagSemantics`（選用：`normalize()`） |
-| 12 | `conflict_notice.js` | 衝突提示卡呈現層：`buildModel()` 分級（hard／soft／info）與來源分組、`renderHTML()` 輸出卡片 HTML；含 UI 文案 | `window.ConflictNotice`（`Object.freeze`） | 無（自帶 `esc()`） |
+| 12 | `conflict_notice.js` | 衝突提示卡呈現層：`buildModel()` 分級（hard／soft／info）與來源分組、`buildUndoModel()` 復原列、`renderHTML()` 輸出卡片 HTML；含 UI 文案 | `window.ConflictNotice`（`Object.freeze`） | 無（自帶 `esc()`） |
 | 13 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
 
 API 摘要（修改時沿用既有簽章）：
@@ -115,7 +115,7 @@ API 摘要（修改時沿用既有簽章）：
 - `window.LoraMigration`：`safeSetJSON()`、`replaceJSON()`、`parseBackup()`、`writeRequests()`、`readAndMigrate()`、`saveState()`、`confirmBackup()`、`validateRecord()`、`keys`（`lora` / `backup` / `corrupt`）。
 - `window.LoraCore`：`loraParseState()`、`loraParseItems()`、`loraSerialize()`、`loraSet()`、`loraRemove()`、`loraSnapshot()`、`loraTokensFromSnapshot()`、`loraApplyToWorkflow()`、`wf()`、`loraWeight()`、`loraCleanTriggers()`、`loraAddPlan()`、`loraLinkCivState()`／`loraApplyCivFetched()`／`loraUnlinkCivState()`／`loraDownloadedAuthorState()`（作者建議的持久化規則）等。**LoRA 資料解析、Workflow 建構與 LoRA 節點串接只走這裡**；`app.js` 以解構沿用同名函式。
 - `window.ConflictActionCore`：`fingerprint()`、`sideKey()`、`sideActions()`、`sourceInfo()`、`planRemove()`、`suppressMap()`、`setSuppress()`／`clearSuppress()`／`isSuppressed()`／`filterLoras()`、`undoStack()`。抑制表與復原堆疊**只在記憶體**，不落地、不新增 localStorage key；寫入一律 fail-closed。
-- `window.ConflictNotice`：`buildModel()`、`renderHTML()`；摺疊狀態（`collapsed`／`softOpen`）由呼叫端帶入，重畫時必須照它畫，否則使用者的收合／展開會被翻掉。
+- `window.ConflictNotice`：`buildModel()`、`renderHTML()`；摺疊狀態（`collapsed`／`softOpen`）由呼叫端帶入，重畫時必須照它畫，否則使用者的收合／展開會被翻掉。`buildUndoModel()`＋`renderHTML()` 另有「復原列」：沒有衝突、但復原堆疊還有項目時，卡片收成一列（`cn-head-undo`，只有「復原上一步」與「✕」），最後一個衝突被解除時復原入口不得跟著整張卡消失；`app.js` 在使用者按 ✕ 關掉這一列時清掉復原堆疊。
 - `window.CivitaiCore`：`cvClassify()`、`cvBestVersionInfo()`／`cvBestVersion()`、`cvSortItems()`、`cvFilterItems()`、`cvImageSafety()`、`cvStatusKey()`、`cvVersionUrl()`、`CV_LEVELS`。**適配分級與排序只走這裡**；分級標籤與原因文案在 `cvClassify()` 的回傳值。
 - `window.CategoryApplyCore`：`caInfo()`、`caHistoryData()`、`caBuildCandidates()`、`caPlanApply()`、`caExtraResult()`／`caMergeExtra()`／`caPromptTokens()`、`caRoleGroup()`、`caGroupNote()`、`CA_CATS`、`CA_RECON_WARNING`。**分類套用的候選與套用規劃只走這裡**（只回傳新陣列，絕不寫回 `item.sel`）；`app.js` 的 COMPOSE_PLANNER 也以解構使用它。
 
@@ -331,7 +331,7 @@ python -m py_compile devtools/doctor.py
 - `python devtools/doctor.py` 是唯讀環境自我檢查；其中「文件一致性」檢查會比對 `docs/agent-quickstart.md` 提到的檔名與 `server.py` 的環境變數，**對不上就回非零**（CI 會擋）。改了檔名或環境變數，記得一起改 quickstart。這項檢查**只比對 quickstart，不比對本文件**：改了模組清單、載入順序或路由時，本文件的 §2／§4／§5 要手動同步。上面的語法檢查清單與 `.github/workflows/ci.yml` 一致，新增 JS／Python 檔案時兩處一起補。CI 的 Node 單元測試步驟列出所有純 Node 的 `devtools/*_test.mjs`，新增這類測試時一起補進去——不在清單上的測試不受 CI 保護，曾經默默失效一段時間。
 - 依修改範圍執行實際測試，不要只依賴語法檢查。
 - UI 修改應盡可能透過瀏覽器操作驗證（載入、按鈕、Console 錯誤、版面不捲動）。
-- 需要隔離驗證時，使用獨立 Clone、Mock 服務與獨立 Port；不要連接正式服務。啟動 `server.py` 做隔離驗證時**三個環境變數都要明確設定**：`SIMPLE_UI_PORT`（不要落到預設的 7860）、`COMFY_URL`（指向 mock）、`LOCALAPPDATA`（`DATA_DIR` 內有金鑰檔、`lora_settings.json`、`civitai_suggestions.json`，只隔離歷史資料庫並不夠）；開瀏覽器之前先確認它只在測試埠號上聆聽。
+- 需要隔離驗證時，使用獨立 Clone、Mock 服務與獨立 Port；不要連接正式服務。啟動 `server.py` 做隔離驗證時**三個環境變數都要明確設定**：`SIMPLE_UI_PORT`（不要落到預設的 7860）、`COMFY_URL`（指向 mock）、`LOCALAPPDATA`（`DATA_DIR` 內有金鑰檔、`lora_settings.json`、`civitai_suggestions.json`，只隔離歷史資料庫並不夠）；開瀏覽器之前先確認它只在測試埠號上聆聽。在行程內 `import server` 的 Python 測試沒有環境變數可用，要直接覆寫 `server.DATA_DIR` 與 `server._KEY_PATH`（比照 `devtools/lora_personal_key_test.py`）；`civitai_suggestions.json`、`lora_settings.json`、`output_dir.txt` 都跟著 `DATA_DIR` 走，不覆寫就會把 mock 資料寫進開發者真實的資料夾。
 - 不要為了追求測試數量執行沒有價值的測試；不要大量生成圖片或佔用 GPU 進行驗收。
 - 涉及 API 回傳格式、localStorage、代理、WS 或 API Key 的修改，必須做相容性回歸。
 

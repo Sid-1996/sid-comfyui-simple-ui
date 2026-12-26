@@ -5,6 +5,7 @@
  *   - 每個標籤只出現一次（晶片）、每個來源只出現一次（來源群組）
  *   - 每列的措辭各自不同，不重複同一句結論
  *   - 晶片可點：展開後由呼叫端提供該側可做的動作（自選標籤可移除、LoRA 觸發詞只能本次不帶入）
+ *   - 沒有衝突、但還有可復原的動作時，收成一列復原列（buildUndoModel），不讓整張卡連同復原入口一起消失
  *
  * 本模組不決定「有哪些動作」：動作由 conflict_action_core.js 判定，
  * app.js 算好後以 state 帶進來（actions / keptSides / pendingSides）。
@@ -144,6 +145,20 @@
     };
   }
 
+  /* 沒有衝突、但還有可復原的動作：只留一列「復原列」。
+   * 最後一個衝突被解除時，整張卡若跟著消失，按錯的人就沒有入口復原（堆疊還在記憶體裡）。
+   * 沒有可復原的動作時回 null，呼叫端照舊把卡片藏起來。 */
+  function buildUndoModel(state) {
+    const st = state || {};
+    if (!txt(st.undoLabel)) return null;
+    return {
+      undoOnly: true,
+      undoLabel: txt(st.undoLabel),
+      last: txt(st.last),
+      log: Array.isArray(st.log) ? st.log : []
+    };
+  }
+
   function chipHTML(chip) {
     const badge = chip.kept ? "<span class=\"cn-badge\">已保留</span>"
       : (chip.pending ? "<span class=\"cn-badge cn-badge-pending\">待處理</span>" : "");
@@ -211,8 +226,22 @@
     return bits.join("・");
   }
 
+  /* 復原列：只有標題、一句說明、復原鈕與關閉鈕；沒有內文，也就沒有可摺疊的東西。 */
+  function undoHTML(model) {
+    // 說明拆成兩行：第一行是剛才的動作，第二行固定告訴使用者按哪裡（長標籤不會把提示拆斷）
+    const last = model.last ? "<span class=\"cn-sub\">上一個動作：" + esc(model.last) + "。</span>" : "";
+    return "<div class=\"cn-head cn-head-undo\">" +
+      "<div class=\"cn-head-text\"><b>目前沒有衝突了</b>" + last +
+      "<span class=\"cn-sub\">不是故意的話，按「復原」就能還原</span></div>" +
+      "<div class=\"cn-actions\">" +
+      "<button type=\"button\" class=\"btn btn-ghost btn-sm\" data-cn-undo title=\"回到上一個動作之前的狀態\">↺ " +
+      esc(model.undoLabel) + "</button>" +
+      "<button type=\"button\" class=\"btn btn-ghost btn-icon\" data-cn-close aria-label=\"關閉\">✕</button></div></div>";
+  }
+
   function renderHTML(model) {
     if (!model) return "";
+    if (model.undoOnly) return undoHTML(model);
     const counts = model.counts;
     let body = "";
     if (model.hard.length) {
@@ -255,6 +284,7 @@
   root.ConflictNotice = Object.freeze({
     esc: esc,
     buildModel: buildModel,
+    buildUndoModel: buildUndoModel,
     renderHTML: renderHTML,
     infoHTML: infoHTML
   });

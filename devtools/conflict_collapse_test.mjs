@@ -123,4 +123,100 @@ test("④b app.js：切換鈕與 soft 區塊的狀態都要存起來", function 
   assert.ok(app.indexOf("let cnLastHtml = ") >= 0, "要記住最後一次畫的內容（內容沒變就不重畫）");
 });
 
+// ── ⑤ 沒有衝突、但還有可復原的動作：要留復原入口 ───────────
+// 把 app.js 的 paintConflictPanel()＋renderConflictPanel() 原文放進 vm，用假面板驗證實際行為
+function renderPanel(conflicts, undoSize, dismissed, collapsed) {
+  const app = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+  const paint = app.slice(app.indexOf("function paintConflictPanel("), app.indexOf("function renderConflictPanel("));
+  const render = app.slice(app.indexOf("function renderConflictPanel("), app.indexOf("function showConflictNotice("));
+  assert.ok(paint.indexOf("function paintConflictPanel(") === 0, "app.js 要有 paintConflictPanel()");
+  assert.ok(render.indexOf("function renderConflictPanel(") === 0, "app.js 要有 renderConflictPanel()");
+  const panel = { hidden: true, classes: {}, html: "", paints: 0 };
+  Object.defineProperty(panel, "innerHTML", {
+    get: function () { return panel.html; },
+    set: function (v) { panel.html = v; panel.paints++; }
+  });
+  panel.classList = { toggle: function (k, on) { panel.classes[k] = !!on; } };
+  panel.querySelector = function () { return null; };
+  const state = { size: undoSize };
+  const ctx = {
+    PANEL: panel, CONFLICTS: conflicts,
+    CNF: {
+      undo: {
+        size: function () { return state.size; },
+        peek: function () { return { label: "移除「purple eyes」" }; },
+        clear: function () { state.size = 0; }
+      },
+      suppress: {}, kept: {}, active: { key: "stale" }, note: null, log: ["已移除「purple eyes」"],
+      collapsed: !!collapsed, softOpen: false, dismissed: !!dismissed
+    }
+  };
+  ctx.window = { ConflictNotice: CN, ConflictActionCore: CAC };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(
+    "let cnLastHtml = \"\", cnLastList = [];\n" +
+    "function $(id) { return id === \"conflictPanel\" ? PANEL : null; }\n" +
+    "function conflictCore() { return window.ConflictActionCore; }\n" +
+    "function conflictListNow() { return CONFLICTS; }\n" +
+    paint + render + "\nrenderConflictPanel(null);", ctx);
+  return { panel: panel, render: ctx.renderConflictPanel, state: state };
+}
+
+test("⑤ 沒有衝突、也沒有可復原的動作：卡片藏起來（既有行為）", function () {
+  const r = renderPanel([], 0, false, false);
+  assert.equal(r.panel.hidden, true, "要藏起來");
+  assert.equal(r.panel.html, "", "內容要清空");
+});
+
+test("⑤b 沒有衝突、但有可復原的動作：卡片收成一列復原列，不得消失", function () {
+  const r = renderPanel([], 1, false, false);
+  assert.equal(r.panel.hidden, false, "卡片不得消失（原本的缺口：按錯了沒有入口復原）");
+  assert.ok(r.panel.html.indexOf("cn-head-undo") >= 0, "要畫復原列");
+  assert.ok(r.panel.html.indexOf("上一個動作：移除「purple eyes」") >= 0, "要寫清楚剛才做了什麼");
+  assert.ok(r.panel.html.indexOf("data-cn-undo disabled") < 0, "復原鈕要可以按");
+  assert.ok(r.panel.html.indexOf("data-cn-close") >= 0, "要能關閉");
+  assert.ok(r.panel.html.indexOf("data-cn-toggle") < 0, "復原列沒有收合鈕");
+  assert.equal(r.panel.classes["cn-collapsed"], false, "未收合就維持未收合");
+});
+
+test("⑤c 使用者按 ✕ 之後，同一輪不再自動跳出復原列", function () {
+  const r = renderPanel([], 1, true, false);
+  assert.equal(r.panel.hidden, true, "關閉後要維持隱藏");
+  assert.equal(r.panel.html, "", "內容要清空");
+});
+
+test("⑤d 收合狀態下解除最後一個衝突：復原列不強制展開，復原後卡片維持收合", function () {
+  const r = renderPanel(mockConflicts(), 1, false, true);
+  assert.equal(r.panel.hidden, false);
+  assert.ok(r.panel.html.indexOf("cn-row") >= 0, "有衝突時要畫完整卡片");
+  assert.equal(r.panel.classes["cn-collapsed"], true, "有衝突時依 CNF.collapsed 收合");
+  const back = mockConflicts();
+  r.render([]);                                    // 清單清空＝最後一個衝突被解除
+  assert.ok(r.panel.html.indexOf("cn-head-undo") >= 0, "要換成復原列");
+  assert.equal(r.panel.hidden, false, "卡片不得消失");
+  assert.equal(r.panel.classes["cn-collapsed"], true, "重畫不得翻掉使用者的收合狀態");
+  r.render(back);                                  // 復原後衝突回來
+  assert.ok(r.panel.html.indexOf("cn-row") >= 0, "要回到完整卡片");
+  assert.equal(r.panel.classes["cn-collapsed"], true, "復原後仍維持收合");
+});
+
+test("⑤e 同樣狀態重畫不換 DOM；復原堆疊清掉之後復原列跟著收起", function () {
+  const r = renderPanel([], 1, false, false);
+  const paints = r.panel.paints;
+  r.render([]);
+  assert.equal(r.panel.paints, paints, "內容沒變就不重畫");
+  r.state.size = 0;                                // 例如按了 ✕（堆疊清掉）
+  r.render([]);
+  assert.equal(r.panel.hidden, true, "堆疊清掉之後不得留下復原列");
+});
+
+test("⑤f app.js：關閉復原列時要清掉復原堆疊（下次生成不再跳出）", function () {
+  const app = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+  const bind = app.slice(app.indexOf("function bindConflictPanel("), app.indexOf("async function generate()"));
+  const close = bind.slice(bind.indexOf('t.closest("[data-cn-close]")'));
+  assert.ok(close.indexOf("CNF.undo.clear()") >= 0, "關閉時要清掉堆疊");
+  assert.ok(close.indexOf("!cnLastList.length") >= 0, "只在復原列（沒有衝突）時才清；一般卡片的 ✕ 不清堆疊");
+});
+
 console.log("\n" + passed + " conflict collapse tests passed");

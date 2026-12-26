@@ -1,7 +1,10 @@
-// conflict_collapse_ui_test.mjs — 衝突卡「摺疊狀態不得因重畫而失憶」實機（無頭 Chrome）測試
+// conflict_collapse_ui_test.mjs — 衝突卡「摺疊狀態不得因重畫而失憶」與「最後一個衝突解除後仍可復原」
+// 的實機（無頭 Chrome）測試。
 //
 // 隔離：不碰作者的真實 profile、不碰真實 localStorage（用獨立的 --user-data-dir）。
-// 需要本機 7860 有服務；沒有 Chrome 或沒有服務時會 SKIP（不當失敗）。
+// 需要本機有 simple_ui 服務：預設連 7860；驗證隔離執行個體時用 SIMPLE_UI_URL 指向它的位址，例如
+//   SIMPLE_UI_URL=http://127.0.0.1:7861 node devtools/conflict_collapse_ui_test.mjs
+// 沒有 Chrome 或沒有服務時會 SKIP（不當失敗）。
 // 執行：node devtools/conflict_collapse_ui_test.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -11,7 +14,10 @@ import { spawn } from "node:child_process";
 
 const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 const PORT = 9334;
-const PAGE = "http://127.0.0.1:7860/?v=37";
+const BASE = (process.env.SIMPLE_UI_URL || "http://127.0.0.1:7860").replace(/\/+$/, "");
+const PAGE = BASE + "/?v=37";
+// 只有一個衝突的選取：把它解除後就沒有衝突了（用來驗證復原列）
+const SEL_ONE = [{ t: "purple eyes", w: 1 }, { t: "blue eyes", w: 1 }];
 const PROFILE = path.join(os.tmpdir(), "cn-collapse-ui-test-profile");
 const SEL = [
   { t: "purple eyes", w: 1 }, { t: "blue eyes", w: 1 },
@@ -168,11 +174,75 @@ const PAGE_SCRIPT = `(async () => {
   return out;
 })()`;
 
+// 第二個情境：只剩最後一個衝突時把它解除 → 卡片要收成復原列（不得連復原入口一起消失）
+const UNDO_SCRIPT = `(async () => {
+  const p = document.getElementById("conflictPanel");
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const vis = (el) => !!(el && el.getBoundingClientRect().height > 0);
+  const sel = () => JSON.parse(localStorage.getItem("sel") || "[]").map(x => x.t);
+  const snap = () => {
+    const undo = p.querySelector("[data-cn-undo]");
+    const rect = p.getBoundingClientRect();
+    const de = document.documentElement;
+    return {
+      hidden: p.hidden, panelH: Math.round(rect.height), panelW: Math.round(rect.width),
+      hasBody: !!p.querySelector(".cn-body"), rows: p.querySelectorAll(".cn-row").length,
+      isUndoBar: !!p.querySelector(".cn-head-undo"),
+      undoVisible: vis(undo), undoDisabled: undo ? !!undo.disabled : null,
+      closeVisible: vis(p.querySelector("[data-cn-close]")),
+      hasToggle: !!p.querySelector("[data-cn-toggle]"),
+      sub: (p.querySelector(".cn-sub") || {}).textContent || null,
+      sel: sel(),
+      scroll: [de.scrollWidth > de.clientWidth, de.scrollHeight > de.clientHeight]
+    };
+  };
+  const recompute = async () => {
+    window.dispatchEvent(new CustomEvent("tags:change", { detail: { reason: "test" } }));
+    await sleep(500);
+  };
+  const removePurpleEyes = async () => {
+    const chip = Array.from(p.querySelectorAll(".cn-chip-act")).find(c => c.textContent.indexOf("purple eyes") === 0);
+    if (chip) { chip.click(); await sleep(250); }
+    const rm = p.querySelector('[data-act="remove"]');
+    if (rm) { rm.click(); await sleep(500); }
+  };
+  const out = {};
+  out.start = snap();
+
+  // ① 移除最後一個衝突裡的自選標籤
+  await removePurpleEyes();
+  out.afterRemove = snap();
+
+  // ② 同樣狀態再重算：復原列不得消失，也不得換掉 DOM（不閃爍）
+  let mutations = 0;
+  const mo = new MutationObserver(recs => { recs.forEach(r => { if (r.type === "childList") mutations++; }); });
+  mo.observe(p, { childList: true });
+  await recompute();
+  mo.disconnect();
+  out.afterRecompute = snap();
+  out.mutationsOnNoopRecompute = mutations;
+
+  // ③ 按復原：標籤與衝突回來，卡片回到完整內容
+  const undo = p.querySelector("[data-cn-undo]");
+  if (undo) { undo.click(); await sleep(500); }
+  out.afterUndo = snap();
+
+  // ④ 再移除一次 → 按 ✕ 關閉復原列：同一輪不再自動跳出
+  await removePurpleEyes();
+  out.afterRemoveAgain = snap();
+  const close = p.querySelector("[data-cn-close]");
+  if (close) { close.click(); await sleep(300); }
+  out.afterClose = snap();
+  await recompute();
+  out.afterCloseRecompute = snap();
+  return out;
+})()`;
+
 async function main() {
   if (!fs.existsSync(CHROME)) { console.log("SKIP：找不到 Chrome（" + CHROME + "），略過實機測試"); return; }
   let alive = false;
-  try { const r = await fetch("http://127.0.0.1:7860/api/status", { signal: AbortSignal.timeout(3000) }); alive = r.ok; } catch (e) {}
-  if (!alive) { console.log("SKIP：7860 沒有服務，略過實機測試"); return; }
+  try { const r = await fetch(BASE + "/api/status", { signal: AbortSignal.timeout(3000) }); alive = r.ok; } catch (e) {}
+  if (!alive) { console.log("SKIP：" + BASE + " 沒有服務，略過實機測試"); return; }
 
   fs.rmSync(PROFILE, { recursive: true, force: true });
   const proc = spawn(CHROME, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
@@ -251,6 +321,44 @@ async function main() {
       assert.ok(r.finalCollapsed.cls.indexOf("cn-collapsed") >= 0, "最後仍要收合");
       assert.equal(r.finalCollapsed.bodyH, 0, "body 仍要隱藏");
       assert.equal(r.finalCollapsed.toggleText, "展開");
+    });
+
+    // ⑪–⑭ 只剩最後一個衝突時把它解除：卡片要收成復原列，不得連復原入口一起消失
+    await cdp.eval(`localStorage.setItem("sel", ${JSON.stringify(JSON.stringify(SEL_ONE))}); location.reload(); true;`);
+    await sleep(3000);
+    const u = await cdp.eval(UNDO_SCRIPT);
+    test("⑪ 解除最後一個衝突後：卡片收成一列復原列（原本的缺口：整張卡連同復原鈕一起消失）", function () {
+      assert.ok(u.start.rows >= 1, "一開始要有衝突列");
+      assert.deepEqual(u.afterRemove.sel, ["blue eyes"], "移除後只剩 blue eyes");
+      assert.equal(u.afterRemove.rows, 0, "已經沒有衝突列");
+      assert.equal(u.afterRemove.hidden, false, "卡片不得消失");
+      assert.equal(u.afterRemove.isUndoBar, true, "要畫成復原列");
+      assert.equal(u.afterRemove.hasBody, false, "復原列沒有內文");
+      assert.equal(u.afterRemove.hasToggle, false, "復原列沒有收合鈕");
+      assert.equal(u.afterRemove.undoDisabled, false, "復原鈕要可以按");
+      assert.equal(u.afterRemove.undoVisible, true, "復原鈕要看得到");
+      assert.equal(u.afterRemove.closeVisible, true, "關閉鈕要看得到");
+      assert.ok(u.afterRemove.sub.indexOf("上一個動作：移除「purple eyes」") >= 0, "要寫清楚剛才做了什麼：" + u.afterRemove.sub);
+      assert.ok(u.afterRemove.panelH < u.start.panelH, "復原列要比原本的卡片矮：" + u.start.panelH + " → " + u.afterRemove.panelH);
+      assert.equal(u.afterRemove.panelW, u.start.panelW, "寬度不變（卡片是變矮，不是換位置）");
+      assert.deepEqual(u.afterRemove.scroll, [false, false], "頁面不得出現捲軸");
+    });
+    test("⑫ 同樣狀態再重算：復原列還在，而且不換 DOM（不閃爍）", function () {
+      assert.equal(u.afterRecompute.hidden, false, "重算後復原列不得消失");
+      assert.equal(u.afterRecompute.isUndoBar, true, "重算後仍是復原列");
+      assert.equal(u.mutationsOnNoopRecompute, 0, "不該有 childList 變動，實際：" + u.mutationsOnNoopRecompute);
+    });
+    test("⑬ 按復原：標籤回來、衝突回來、卡片回到完整內容", function () {
+      assert.deepEqual(u.afterUndo.sel.slice().sort(), ["blue eyes", "purple eyes"], "復原後選取要回到原樣");
+      assert.equal(u.afterUndo.rows, 1, "衝突列要回來");
+      assert.equal(u.afterUndo.isUndoBar, false, "不再是復原列");
+      assert.equal(u.afterUndo.hasBody, true, "要有內文");
+      assert.equal(u.afterUndo.hidden, false, "卡片要顯示");
+    });
+    test("⑭ 關閉復原列：卡片藏起來，同一輪不再自動跳出", function () {
+      assert.equal(u.afterRemoveAgain.isUndoBar, true, "再移除一次後又是復原列");
+      assert.equal(u.afterClose.hidden, true, "按 ✕ 後要藏起來");
+      assert.equal(u.afterCloseRecompute.hidden, true, "重算後不得自己跳出");
     });
   } finally {
     try { proc.kill(); } catch (e) {}

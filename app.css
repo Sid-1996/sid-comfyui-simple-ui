@@ -1572,6 +1572,8 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 .cn-head-text b { font-size: 13.5px; line-height: 1.3; }
 .cn-sub { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 .cn-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+/* 復原列：沒有衝突、只剩可復原的動作時，卡片收成一列；沒有內文，所以拿掉底線並垂直置中 */
+.cn-head-undo { align-items: center; padding-bottom: 12px; border-bottom: 0; }
 .cn-body {
   display: flex; flex-direction: column; gap: 10px;
   padding: 10px 14px 12px; overflow: auto;

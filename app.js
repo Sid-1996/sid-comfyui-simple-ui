@@ -600,6 +600,8 @@
    *     （記憶體抑制表，不改 ui.loras 持久設定）
    *   - 復原資料只留記憶體（重新整理就消失，不新增 localStorage key）
    *   - 寫入一律 fail-closed：失敗不動記憶體，提示「沒有改動」
+   *   - 沒有衝突、但還有可復原的動作時，卡片收成一列復原列（不讓復原入口跟著消失）；
+   *     關掉這一列代表不需要復原了，堆疊一併清掉
    */
   const CNF = {
     undo: null,        // ConflictActionCore.undoStack()
@@ -640,6 +642,17 @@
     if (CNF.log.length > 8) CNF.log.shift();
   }
 
+  // 內容沒變就不重畫：每次重算都換掉 innerHTML 會讓捲動位置與摺疊狀態跳動（看起來像卡片自己縮放）
+  function paintConflictPanel(panel, html) {
+    if (cnLastHtml === html) return;
+    const oldBody = panel.querySelector(".cn-body");
+    const keepScroll = oldBody ? oldBody.scrollTop : 0;
+    panel.innerHTML = html;
+    cnLastHtml = html;
+    const newBody = panel.querySelector(".cn-body");
+    if (newBody && keepScroll) newBody.scrollTop = keepScroll;
+  }
+
   // 重畫衝突卡（conflicts 為 null 時用目前的提示詞重算）
   function renderConflictPanel(conflicts) {
     const panel = $("conflictPanel");
@@ -647,13 +660,26 @@
     const core = conflictCore();
     if (!panel || !CN || !core) return;
     const list = Array.isArray(conflicts) ? conflicts : conflictListNow();
+    const undoLabel = CNF.undo && CNF.undo.size() ? "復原上一步" : null;
     if (!list.length) {
+      cnLastList = [];
+      CNF.active = null;
+      // 沒有衝突了，但剛才的動作還能復原：卡片收成一列復原列。
+      // 整張卡跟著消失的話，按錯的人沒有入口復原（復原資料還在記憶體裡）。
+      const undoModel = undoLabel && !CNF.dismissed
+        ? CN.buildUndoModel({ undoLabel: undoLabel, last: (CNF.undo.peek() || {}).label })
+        : null;
+      if (undoModel) {
+        paintConflictPanel(panel, CN.renderHTML(undoModel));
+        panel.hidden = false;
+        // 復原列沒有內文，收合狀態對它沒有作用；仍照 CNF 套用，復原後卡片才不會自己翻掉
+        panel.classList.toggle("cn-collapsed", !!CNF.collapsed);
+        return;
+      }
       panel.innerHTML = "";
       panel.hidden = true;
       panel.classList.toggle("cn-collapsed", !!CNF.collapsed);
       cnLastHtml = "";
-      cnLastList = [];
-      CNF.active = null;
       return;
     }
     cnLastList = list;
@@ -680,22 +706,13 @@
       keptSides: keptSides,
       pendingSides: pendingSides,
       actions: actions,
-      undoLabel: CNF.undo && CNF.undo.size() ? "復原上一步" : null,
+      undoLabel: undoLabel,
       log: CNF.log.slice(-3),
       note: CNF.note,
       collapsed: CNF.collapsed,
       softOpen: CNF.softOpen
     });
-    const html = CN.renderHTML(model);
-    // 內容沒變就不重畫：每次重算都換掉 innerHTML 會讓捲動位置與摺疊狀態跳動（看起來像卡片自己縮放）
-    if (cnLastHtml !== html) {
-      const oldBody = panel.querySelector(".cn-body");
-      const keepScroll = oldBody ? oldBody.scrollTop : 0;
-      panel.innerHTML = html;
-      cnLastHtml = html;
-      const newBody = panel.querySelector(".cn-body");
-      if (newBody && keepScroll) newBody.scrollTop = keepScroll;
-    }
+    paintConflictPanel(panel, CN.renderHTML(model));
     panel.hidden = false;
     // 收合狀態由 CNF 決定：重畫不得把使用者按下的收合翻回來
     panel.classList.toggle("cn-collapsed", !!CNF.collapsed);
@@ -800,7 +817,7 @@
       const cur = T.selectionRaw();
       if (!cur.ok) { toast("讀不到目前的選取，沒有改動", "err", 6000); return; }
       if (entry.after && cur.value !== entry.after) {
-        toast("其他分頁已改過選取，為避免蓋掉你的變更，這次不復原", "warn", 8000);
+        toast("選取在上一個動作之後又改過（可能是其他分頁），為避免蓋掉你的變更，這次不復原", "warn", 8000);
         return;
       }
       const r = T.restoreSelectionRaw(entry.raw, entry.memSel);
@@ -868,6 +885,8 @@
         return;
       }
       if (t.closest("[data-cn-close]")) {
+        // 關掉的是復原列（已經沒有衝突）：代表不需要復原了，堆疊一併清掉，下次生成不再跳出
+        if (!cnLastList.length && CNF.undo && CNF.undo.size()) CNF.undo.clear();
         CNF.dismissed = true;
         CNF.collapsed = false;
         CNF.softOpen = false;

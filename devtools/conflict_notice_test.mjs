@@ -217,4 +217,41 @@ test("⑥b 卡片是獨立面板，不是 toast", function () {
   assert.ok(app.indexOf("$(\"conflictPanel\")") >= 0, "app.js 要渲染到獨立面板");
 });
 
+// ── ⑦ 復原列：沒有衝突但還有可復原的動作時，卡片不得連同復原入口一起消失 ──
+test("⑦ 沒有可復原的動作就不產生復原列（空清單的既有契約不變）", function () {
+  assert.equal(CN.buildUndoModel({}), null);
+  assert.equal(CN.buildUndoModel({ undoLabel: "" }), null);
+  assert.equal(CN.buildUndoModel(null), null);
+  assert.equal(CN.buildModel([]), null, "空清單的 buildModel 仍要回 null");
+  assert.equal(CN.renderHTML(null), "", "沒有模型仍要回空字串");
+});
+
+test("⑦b 復原列：一顆可按的復原鈕、一顆關閉鈕，沒有內文也沒有收合鈕", function () {
+  const html = CN.renderHTML(CN.buildUndoModel({ undoLabel: "復原上一步", last: "移除「purple eyes」" }));
+  assert.ok(html.indexOf("目前沒有衝突了") >= 0, "要告訴使用者現在沒有衝突");
+  assert.ok(html.indexOf("上一個動作：移除「purple eyes」。") >= 0, "要寫清楚剛才做了什麼");
+  assert.ok(html.indexOf("不是故意的話，按「復原」就能還原") >= 0, "要告訴使用者下一步按哪裡");
+  assert.equal(countOf(html, "cn-sub"), 2, "說明固定兩行：動作一行、提示一行（不靠自動斷行）");
+  assert.equal(countOf(html, "data-cn-undo"), 1, "要正好一顆復原鈕");
+  assert.ok(html.indexOf("data-cn-undo disabled") < 0, "復原鈕要可以按");
+  assert.ok(html.indexOf(">↺ 復原上一步</button>") >= 0, "按鈕文字要跟一般卡片一致");
+  assert.equal(countOf(html, "data-cn-close"), 1, "要能關閉");
+  assert.ok(html.indexOf("data-cn-toggle") < 0, "沒有內文就不該有收合鈕");
+  assert.ok(html.indexOf("cn-body") < 0, "復原列沒有內文");
+  assert.ok(html.indexOf("cn-row") < 0, "復原列不列衝突");
+});
+
+test("⑦c 復原列：動作名稱一律轉義；同樣狀態重畫結果相同", function () {
+  const state = { undoLabel: "復原上一步", last: "移除「<img src=x onerror=alert(1)>」" };
+  const html = CN.renderHTML(CN.buildUndoModel(state));
+  assert.ok(html.indexOf("<img") < 0, "不得把動作名稱當 HTML 吃進去");
+  assert.ok(html.indexOf("&lt;img src=x onerror=alert(1)&gt;") >= 0, "要轉義成純文字");
+  assert.equal(html, CN.renderHTML(CN.buildUndoModel(state)), "同樣狀態重畫要一模一樣（重畫不得閃爍）");
+  assert.equal(state.last, "移除「<img src=x onerror=alert(1)>」", "不得改動輸入");
+  const noLast = CN.renderHTML(CN.buildUndoModel({ undoLabel: "復原上一步" }));
+  assert.ok(noLast.indexOf("上一個動作：") < 0, "沒有動作名稱就不要留下「上一個動作：」");
+  assert.ok(noLast.indexOf("不是故意的話，按「復原」就能還原") >= 0, "仍要告訴使用者可以復原");
+  assert.equal(countOf(noLast, "cn-sub"), 1, "沒有動作名稱時只有一行提示");
+});
+
 console.log("\n" + passed + " conflict notice tests passed");
