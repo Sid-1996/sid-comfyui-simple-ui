@@ -62,7 +62,7 @@
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
 | `lora_explorer_core_test.mjs` | 探索中心純資料：Checkpoint 辨識、排序、圖片安全分類、版本 URL | `node devtools/lora_explorer_core_test.mjs` | 直接載入 `civitai_core.js`；不連 Civitai |
-| `lora_explorer_api_test.py` | 探索中心後端路由（status/search/version），驗證 nsfw/cursor/錯誤分類 | `python devtools/lora_explorer_api_test.py` | 自起 mock Civitai + mock ComfyUI + 臨時 server（隨機 port）；**不連真實 Civitai／正式 7860/8188** |
+| `lora_explorer_api_test.py` | 探索中心後端路由（status/search/version），驗證 nsfw/cursor/錯誤分類 | `python devtools/lora_explorer_api_test.py` | 自起 mock Civitai + mock ComfyUI + 臨時 server（隨機 port）+ 暫存 `DATA_DIR`；**不連真實 Civitai／正式 7860/8188** |
 | `lora_personal_key_test.py` | 個人 API Key：DPAPI 保存、status/set/test/remove、Bearer 與 redirect 安全；用假金鑰 | `python devtools/lora_personal_key_test.py` | 臨時 `DATA_DIR` + mock Civitai + 隨機 port；**不呼叫真實 Civitai、不用真實 Key** |
 | `lora_personal_key_ui_test.mjs` | Key UI 靜態檢查：輸入框型態、清除、同源 header、不得寫 localStorage/URL | `node devtools/lora_personal_key_ui_test.mjs` | 只讀原始碼；無瀏覽器、無服務 |
 
@@ -72,7 +72,7 @@
 
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
-| `lora_api_test.py` | `/api/loras`、`/api/lora-meta` 的名稱安全、metadata 解析與錯誤分類 | `python devtools/lora_api_test.py` | 自起 mock ComfyUI + 臨時 server（隨機 port）；不碰正式服務與模型 |
+| `lora_api_test.py` | `/api/loras`、`/api/lora-meta` 的名稱安全、metadata 解析與錯誤分類 | `python devtools/lora_api_test.py` | 自起 mock ComfyUI + 臨時 server（隨機 port）+ 暫存 `DATA_DIR`；不碰正式服務、模型與使用者資料 |
 | `test_output_dir_config.py` | 輸出資料夾設定 B1/B2/B3 與並行保存競態 | `python devtools/test_output_dir_config.py` | 模組隔載入 + 暫存目錄；不連服務、不讀正式輸出 |
 | `static_serving_test.py` | 靜態檔服務契約：gzip 壓縮、ETag／304、`Cache-Control`（文字 `no-store`、資產可快取）、`Vary` | `python devtools/static_serving_test.py` | 自起隔離 server（隨機 Port + 暫存 `LOCALAPPDATA`）；不碰正式 7860／使用者資料 |
 | `lora_mock_comfy.py` | **測試用 helper**：假 ComfyUI（`/models/loras`、`/prompt`、`/history` 等） | `python devtools/lora_mock_comfy.py --port 18188` | 只監聽 127.0.0.1；無 GPU；供 E2E 搭配 |
@@ -125,7 +125,7 @@
 | `phase1_ui_polish_test.mjs` | 介面修補驗收：①分類首字徽章與名稱不黏字、②底列權重調解收合（點晶片本體或「⋯」都可展開／收起、同一時間只展開一顆、展開中看得出來、不會誤刪標籤、Enter／Space 可操作、拖曳排序仍可用）、③分類／群組／底列計數口徑分明、長標籤有省略號與 tooltip、④LoRA 作者建議觸發詞逐詞勾選（含服裝／配件標示、adoption 記錄與存檔來回相容） | `node devtools/phase1_ui_polish_test.mjs` | **連正式 7860** + 獨立 headless Chrome profile（自己的 localStorage）；不碰使用者資料、不生成圖片 |
 | `tag_stats_test.js` | **頁面內測試**：統計/收藏/正規化/跨分頁，生成用 mock fetch | 在頁面 main world 載入後呼叫 `window.__tagStatsTests.unit()`（或由 `tag_stats_runner.mjs` 驅動） | 需頁面；結束會還原所有 key 與 `#pos`；無 GPU |
 | `cross_tab_sync_test.js` | **頁面內測試**：storage event 跨分頁同步、避免寫入迴圈 | 在頁面 main world 載入後呼叫 `window.__syncTests.unit()` 等 | 需頁面；結束還原 localStorage；無 GPU |
-| `history_search_e2e_test.mjs` | 歷史庫搜尋 UI 端對端：搜尋／Enter／清除／無結果提示／點擊開燈箱／一般與搜尋的「載入更多」／一屏不捲動 | `node devtools/history_search_e2e_test.mjs` | **自起隔離環境**：隨機 Port 的 server.py + 暫存 SQLite + 暫存輸出資料夾 + 合成 PNG + 獨立 headless Chrome profile；不碰正式 7860/8188、不碰使用者 Chrome、無 GPU |
+| `history_search_e2e_test.mjs` | 歷史庫搜尋 UI 端對端：搜尋／Enter／清除／無結果提示／點擊開燈箱／一般與搜尋的「載入更多」／一屏不捲動 | `node devtools/history_search_e2e_test.mjs` | **自起隔離環境**：隨機 Port 的 server.py + 暫存 SQLite + 暫存輸出資料夾 + 暫存 `LOCALAPPDATA` + 合成 PNG + 獨立 headless Chrome profile；不碰正式 7860/8188、不碰使用者 Chrome、無 GPU |
 | `lora_sug_scroll_test.mjs` | 作者建議觸發詞清單的操作手感：勾選／取消勾選後捲動位置不跳、焦點留在同一顆詞且勾選狀態正確、personalTriggers／adoptionRecords 同步增刪、「顯示全部／收起」展開後不限制高度且狀態只放 sessionStorage（不改 LoRA 資料、不新增 localStorage 鍵） | `node devtools/lora_sug_scroll_test.mjs` | **連正式 7860** + 獨立 headless Chrome profile（走 `cdp_lib.mjs` 臨時 profile）；不碰使用者 Chrome、不生成圖片、無 GPU |
 | `lora_trigger_pos_browser_test.mjs` | LoRA 觸發詞位置設定的瀏覽器實測：seed `ui.loras`／`sel`／`ui.extra` 後 reload，驗證位置控件存在且預設 front、完整提示詞實際順序、觸發詞在 effective 的索引與連續區段、逐詞 `.ptok-src` 標示屬哪支 LoRA、切「最後」後觸發詞移到尾端、設定寫入 `ui.settings`、Console 0 錯誤、頁面不垂直／水平捲動；輸出截圖 `reports/lora_trigger_pos_front.png` | `node devtools/lora_trigger_pos_browser_test.mjs` | **連正式 7860** + 獨立 headless Chrome profile（自己的 localStorage，走 `cdp_lib.mjs` 臨時 profile）；不碰使用者 Chrome、不生成圖片、無 GPU |
 

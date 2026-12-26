@@ -1,6 +1,6 @@
 // history_compose_e2e_test.mjs — 素材增量組合（加入素材…）的隔離端對端驗收
 //
-// 自己起一個隔離的 server.py（隨機 Port + 暫存 SQLite + 暫存輸出資料夾），
+// 自己起一個隔離的 server.py（隨機 Port + 暫存 SQLite + 暫存輸出資料夾 + 暫存 LOCALAPPDATA），
 // 用 headless Chrome 的 CDP 操作真實頁面。
 // 不連正式 7860/8188、不碰正式 DB／圖片／localStorage、不碰使用者 Chrome、不產生 GPU 工作。
 //
@@ -121,6 +121,7 @@ try {
       ...process.env,
       SIMPLE_UI_PORT: String(port),
       COMFY_URL: "http://127.0.0.1:18199",        // 刻意連不上：不碰真 ComfyUI
+      LOCALAPPDATA: TMP,                          // DATA_DIR（金鑰檔／lora_settings／civitai_suggestions）也隔離
       COMFY_OUTPUT_DIR: OUT,
       SIMPLE_UI_HISTORY_DB: path.join(DATA, "history.sqlite3"),
       SIMPLE_UI_HISTORY_BACKUP_DIR: BACKUPS,

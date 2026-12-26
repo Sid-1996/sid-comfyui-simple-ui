@@ -165,6 +165,10 @@ def _fake_key():
 server.read_api_key = _fake_key
 
 tmp = tempfile.TemporaryDirectory(prefix="sid-download-test-")
+# 資料目錄也指到暫存：下載流程寫入的作者建議詞快取（civitai_suggestions.json）跟著 DATA_DIR 走，
+# 不覆寫就會寫進使用者真實的 %LOCALAPPDATA%\SidSimpleUI（比照 lora_personal_key_test.py）。
+server.DATA_DIR = os.path.join(tmp.name, "data")
+server._KEY_PATH = os.path.join(server.DATA_DIR, server.KEY_FILE_NAME)
 server.LOG_DIR = os.path.join(tmp.name, "logs")
 ROOT_DIR = os.path.join(tmp.name, "roots")
 os.makedirs(ROOT_DIR, exist_ok=True)

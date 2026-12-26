@@ -10,6 +10,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -27,6 +28,12 @@ except Exception:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import server  # noqa: E402
+
+# 資料目錄指到暫存：suggestions 路由會讀寫伺服器端的作者建議詞快取（civitai_suggestions.json），
+# 不覆寫就會讀寫使用者真實的 %LOCALAPPDATA%\SidSimpleUI（比照 lora_personal_key_test.py）。
+DATA_TMP = tempfile.TemporaryDirectory(prefix="sid-lora-explorer-data-")
+server.DATA_DIR = DATA_TMP.name
+server._KEY_PATH = os.path.join(DATA_TMP.name, server.KEY_FILE_NAME)
 
 CKPT = "WAI-Nsfw-Illustrious-17.safetensors"
 SIZE_KB = 6775430.353515625

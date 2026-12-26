@@ -10,6 +10,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -26,6 +27,12 @@ except Exception:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import server  # noqa: E402
+
+# 資料目錄指到暫存：作者建議詞快取（civitai_suggestions.json）與金鑰檔路徑都跟著 DATA_DIR 走，
+# 不覆寫就會讀寫使用者真實的 %LOCALAPPDATA%\SidSimpleUI（比照 lora_personal_key_test.py）。
+DATA_TMP = tempfile.TemporaryDirectory(prefix="sid-lora-api-data-")
+server.DATA_DIR = DATA_TMP.name
+server._KEY_PATH = os.path.join(DATA_TMP.name, server.KEY_FILE_NAME)
 
 # ComfyUI 可能回傳的各種名稱；後端必須只留安全的 .safetensors
 LORA_FILES = [
