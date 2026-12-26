@@ -12,6 +12,12 @@ from types import SimpleNamespace
 
 import server
 
+# 資料目錄指到暫存：金鑰檔、lora_settings.json、civitai_suggestions.json 的路徑都跟著 DATA_DIR 走，
+# 不覆寫就會指向使用者真實的 %LOCALAPPDATA%\SidSimpleUI（比照 lora_api_test.py）。
+DATA_TMP = tempfile.TemporaryDirectory(prefix="sid-lora-recycle-data-")
+server.DATA_DIR = DATA_TMP.name
+server._KEY_PATH = os.path.join(DATA_TMP.name, server.KEY_FILE_NAME)
+
 
 PASSED = 0
 

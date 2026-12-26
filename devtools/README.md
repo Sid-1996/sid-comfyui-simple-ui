@@ -53,7 +53,7 @@
 | `history_lightbox_test.mjs` | 新生成圖片放大不得顯示舊歷史圖：舞台點擊用 `S.results` 與卡片索引、歷史列點擊仍用 `S.hist` 與原始索引、下載／刪除等其他動作不受影響 | `node devtools/history_lightbox_test.mjs` | 從 `app.js` 抽出舞台與歷史列的點擊處理器，於 `vm` 以最小 stub 執行；無瀏覽器、無服務 |
 | `category_apply_compat_test.mjs` | 推定分類資料（reconstructed）的隔離相容測試：`caHistoryData()` 的來源判定、燈箱在推定資料下的按鈕控制、固定警告、候選預設不勾、unknown 原樣保留、不允許隱含刪除 | `node devtools/category_apply_compat_test.mjs` | 載入 `category_apply_core.js`、`tag_categories.js` 與 `app.js` 的分類套用 UI 區塊；無瀏覽器、無服務 |
 | `history_compose_e2e_test.mjs` | 素材增量組合（加入素材…）的端對端驗收：以 headless Chrome 操作真實頁面 | `node devtools/history_compose_e2e_test.mjs` | **自起隔離環境**：隨機 Port 的 server.py + 暫存 SQLite + 暫存輸出資料夾 + 暫存 `LOCALAPPDATA`（`COMFY_URL` 刻意連不上）+ 獨立 headless Chrome profile；不碰正式 7860/8188、不碰使用者 Chrome、無 GPU |
-| `history_api_test.py` | 歷史 API 路由：狀態與根目錄授權、待送重試入庫、分頁、按 id 讀圖、移除／使用者標記、重掃與舊資料遷移、同源守衛、刪圖前的各種拒絕條件 | `python devtools/history_api_test.py` | 臨時 server（隨機 Port）+ 暫存 SQLite／備份／輸出資料夾 + 合成 PNG；`COMFY_URL` 指向連不上的位址；**沒有覆寫 `server.DATA_DIR`／`_KEY_PATH`**，本機跑之前先把 `LOCALAPPDATA` 指到暫存目錄（見 AGENTS.md §12） |
+| `history_api_test.py` | 歷史 API 路由：狀態與根目錄授權、待送重試入庫、分頁、按 id 讀圖、移除／使用者標記、重掃與舊資料遷移、同源守衛、刪圖前的各種拒絕條件 | `python devtools/history_api_test.py` | 臨時 server（隨機 Port）+ 暫存 SQLite／備份／輸出資料夾 + 合成 PNG；`COMFY_URL` 指向連不上的位址；覆寫 `server.DATA_DIR`／`_KEY_PATH`／`LOG_DIR` 指到暫存目錄；不碰正式 7860/8188、不碰使用者資料 |
 | `history_production_migration_test.py` | 正式 DB 一次性遷移的安全閘：未 opt-in 一律拒絕、dry-run 不改位元組、備份目錄必須在正式目錄外、備份驗證失敗或 DB 上鎖時擋下、遷移只動 `created_at` | `python devtools/history_production_migration_test.py` | 把預期的正式 DB 路徑 patch 到暫存目錄，所有讀寫只在暫存 SQLite；不載入正式 DB |
 
 ## 4. LoRA Migration／核心／Trigger Words 測試
@@ -86,7 +86,7 @@
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
 | `lora_api_test.py` | `/api/loras`、`/api/lora-meta` 的名稱安全、metadata 解析與錯誤分類 | `python devtools/lora_api_test.py` | 自起 mock ComfyUI + 臨時 server（隨機 port）+ 暫存 `DATA_DIR`；不碰正式服務、模型與使用者資料 |
-| `lora_recycle_bin_test.py` | LoRA 回收筒 API：同源守衛、不讓瀏覽器經 `/comfy` 代理讀到 bridge 絕對路徑、路徑跳脫／不在即時清單／bridge 不可用／同名歧義／reparse point 一律拒絕、成功回應不洩漏絕對路徑、Shell 失敗保留原檔 | `python devtools/lora_recycle_bin_test.py` | 在行程內 `import server` 並 stub 掉 bridge／Shell，只在 `TemporaryDirectory` 內建檔；**沒有覆寫 `server.DATA_DIR`／`_KEY_PATH`**，本機跑之前先把 `LOCALAPPDATA` 指到暫存目錄（見 AGENTS.md §12） |
+| `lora_recycle_bin_test.py` | LoRA 回收筒 API：同源守衛、不讓瀏覽器經 `/comfy` 代理讀到 bridge 絕對路徑、路徑跳脫／不在即時清單／bridge 不可用／同名歧義／reparse point 一律拒絕、成功回應不洩漏絕對路徑、Shell 失敗保留原檔 | `python devtools/lora_recycle_bin_test.py` | 在行程內 `import server` 並 stub 掉 bridge／Shell，只在 `TemporaryDirectory` 內建檔；覆寫 `server.DATA_DIR`／`_KEY_PATH` 指到暫存目錄；不碰正式服務、模型與使用者資料 |
 | `test_output_dir_config.py` | 輸出資料夾設定 B1/B2/B3 與並行保存競態 | `python devtools/test_output_dir_config.py` | 模組隔載入 + 暫存目錄；不連服務、不讀正式輸出 |
 | `static_serving_test.py` | 靜態檔服務契約：gzip 壓縮、ETag／304、`Cache-Control`（文字 `no-store`、資產可快取）、`Vary` | `python devtools/static_serving_test.py` | 自起隔離 server（隨機 Port + 暫存 `LOCALAPPDATA`）；不碰正式 7860／使用者資料 |
 | `lora_mock_comfy.py` | **測試用 helper**：假 ComfyUI（`/models/loras`、`/prompt`、`/history` 等） | `python devtools/lora_mock_comfy.py --port 18188` | 只監聽 127.0.0.1；無 GPU；供 E2E 搭配 |

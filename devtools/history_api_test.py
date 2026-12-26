@@ -33,6 +33,12 @@ os.environ["COMFY_URL"] = "http://127.0.0.1:1"   # 一定連不上，comfy:false
 import history_db as H
 import server as S
 
+# 資料目錄同樣指到暫存：金鑰檔、lora_settings.json、civitai_suggestions.json、logs 都跟著 DATA_DIR 走，
+# 不覆寫就會指向使用者真實的 %LOCALAPPDATA%\SidSimpleUI（比照 lora_api_test.py）。
+S.DATA_DIR = os.path.join(TMP, "data")
+S._KEY_PATH = os.path.join(S.DATA_DIR, S.KEY_FILE_NAME)
+S.LOG_DIR = os.path.join(TMP, "logs")
+
 
 def free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
