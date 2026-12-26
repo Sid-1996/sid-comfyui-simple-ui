@@ -31,7 +31,12 @@ jobs:
           node --check tag_categories.js
           node --check tag_semantics.js
           node --check lora_migration.js
+          node --check lora_core.js
+          node --check civitai_core.js
+          node --check category_apply_core.js
           node --check smart_swap_core.js
+          node --check conflict_action_core.js
+          node --check conflict_notice.js
       - name: Python syntax check
         run: |
           python -m py_compile server.py history_db.py comfy_lora_paths.py ui_panel.pyw devtools/doctor.py
@@ -56,6 +61,19 @@ jobs:
           node devtools/history_search_ui_test.mjs
           node devtools/history_pending_ui_test.mjs
           node devtools/tags_selection_api_test.mjs
+          node devtools/conflict_detect_test.mjs
+          node devtools/conflict_action_test.mjs
+          node devtools/conflict_notice_test.mjs
+          node devtools/conflict_collapse_test.mjs
+          node devtools/lora_download_ui_test.mjs
+          node devtools/category_apply_compat_test.mjs
+          node devtools/history_compose_planner_test.mjs
+          node devtools/history_compose_ui_test.mjs
+          node devtools/history_reuse_adjust_test.mjs
+          node devtools/lora_trigger_position_test.mjs
+          node devtools/tag_taxonomy_test.mjs
+      # 上面列出所有「純 Node、無瀏覽器／無服務」的 devtools/*_test.mjs：不在這裡的測試不會被 CI 保護，
+      # 曾經因此默默失效（lora_download_ui_test 有兩項失敗了一段時間沒人發現）。新增這類測試時請一起補上。
       # 唯讀自我檢查：--no-network 不連任何服務；文件一致性不通過就讓 CI 失敗
       - name: Environment self-check (read-only)
         run: python devtools/doctor.py --no-network

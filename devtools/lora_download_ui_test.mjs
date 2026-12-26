@@ -10,6 +10,11 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+// cvSaveDownloadedAuthor() 使用的 loraSet()／loraDownloadedAuthorState() 已隨 LORA_CORE／LORA_PERSIST_CORE
+// 外移到 lora_core.js；第 6 項用「真正的」函式跑，不要用假函式。
+const LoraCore = new Function(fs.readFileSync(path.join(ROOT, "lora_core.js"), "utf8") +
+  "\nreturn globalThis.LoraCore;")();
+assert.ok(LoraCore && typeof LoraCore.loraDownloadedAuthorState === "function", "lora_core.js 載入失敗");
 
 let passed = 0;
 function test(name, fn) {
@@ -55,13 +60,19 @@ test("4 作者建議保存只碰 authorSuggestions.civitai", () => {
   const fn = between(app, "function cvSaveDownloadedAuthor", "async function cvDownload");
   assert.match(fn, /loraSet\(S\.loras, name, \{ authorSuggestions:/);
   assert.match(fn, /local: cur \? cur\.authorSuggestions\.local : \{ groups: \[\] \}/);
-  assert.match(fn, /versionId: vid/);
-  assert.match(fn, /groups: loraNormGroups\(author && author\.groups\)/);
-  assert.match(fn, /fetchedAt: Number\(author && author\.fetchedAt\) \|\| Date\.now\(\)/);
-  assert.match(fn, /fingerprint: String\(\(author && author\.fingerprint\) \|\| ""\)/);
+  // civitai 狀態的組裝（versionId／groups／fetchedAt／fingerprint）已移到 lora_core.js 的
+  // loraDownloadedAuthorState()；app.js 這裡只帶入既有的 civitai 狀態與伺服器回應。
+  assert.match(fn, /const civ = loraDownloadedAuthorState\(cur \? cur\.authorSuggestions\.civitai : null, vid, author\)/);
+  assert.match(fn, /civitai: civ/);
   assert.match(fn, /loraSave\(\)/);
   assert.doesNotMatch(fn, /triggers|personalTriggers|prompt|#pos|enabled|autoTrigger/,
                       "不得自動改個人詞、Prompt 或自動啟用");
+  // 伺服器回空建議詞時，既有的非空建議詞不得被清掉
+  const kept = LoraCore.loraDownloadedAuthorState(
+    { versionId: 111, groups: [["old_word"]], fetchedAt: 5, fingerprint: "fp_old" }, 222, { groups: [] });
+  assert.deepEqual(kept.groups, [["old_word"]]);
+  assert.equal(kept.fetchedAt, 5);
+  assert.equal(kept.fingerprint, "fp_old");
   const dl = between(app, "async function cvDownload", "function cvOpenModal");
   assert.doesNotMatch(dl, /localStorage|sessionStorage/, "下載狀態不得進 localStorage");
 });
@@ -90,10 +101,9 @@ test("6 vm 行為：保存作者建議不清個人詞、不開 autoTrigger、不
   const ctx = {
     S: state.S,
     loraItem: name => state.S.loras.find(x => x.name === name) || null,
-    loraSet: (items, name, patch) => items.map(x => x.name === name
-      ? Object.assign({}, x, { authorSuggestions: patch.authorSuggestions }) : x),
-    loraSave: () => { state.saves++; },
-    loraNormGroups: g => g
+    loraSet: LoraCore.loraSet,
+    loraDownloadedAuthorState: LoraCore.loraDownloadedAuthorState,
+    loraSave: () => { state.saves++; }
   };
   vm.runInNewContext(fn + `
     cvSaveDownloadedAuthor("installed.safetensors", 2211883, {

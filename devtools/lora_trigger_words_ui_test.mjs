@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+const coreSrc = fs.readFileSync(path.join(ROOT, "lora_core.js"), "utf8");
 const css = fs.readFileSync(path.join(ROOT, "app.css"), "utf8");
 const srv = fs.readFileSync(path.join(ROOT, "server.py"), "utf8");
 
@@ -61,13 +62,14 @@ test("3 作者建議加入：容量與回報數量一致，整組/逐詞/全部�
   assert.match(fn, /plan\.skipped/);
   assert.match(fn, /noTriggerNeeded: false/);
   assert.doesNotMatch(fn, /fresh\.length\} 個/, "不可回報未受上限截斷的數量");
-  const plan = between(app, "function loraAddPlan", "// ── 作者建議");
+  // loraAddPlan／loraCleanTriggerList／loraCleanTriggers 已外移至 lora_core.js
+  const plan = between(coreSrc, "function loraAddPlan", "// ── 作者建議");
   assert.match(plan, /loraCleanTriggerList\(words\)/, "作者建議須完整清理，不可先被 40 截斷");
   assert.match(plan, /LORA_MAX_TRIGGERS - cur\.length/);
   assert.match(plan, /next\.length - cur\.length/);
-  const clean = between(app, "function loraCleanTriggerList", "function loraCleanTriggers");
+  const clean = between(coreSrc, "function loraCleanTriggerList", "function loraCleanTriggers");
   assert.doesNotMatch(clean, /slice\(0, LORA_MAX_TRIGGERS\)/);
-  const capped = between(app, "function loraCleanTriggers", "// 計算「加入作者建議");
+  const capped = between(coreSrc, "function loraCleanTriggers", "// 計算「加入作者建議");
   assert.match(capped, /loraCleanTriggerList\(list\)\.slice\(0, LORA_MAX_TRIGGERS\)/);
 });
 
@@ -100,7 +102,8 @@ test("6 歷史：還原個人設定，但不採信歷史的 authorSuggestions", 
   assert.match(fn, /authorSuggestions: prev \? prev\.authorSuggestions : null/);
   assert.match(fn, /noTriggerNeeded: l && l\.noTriggerNeeded/);
   assert.doesNotMatch(fn, /l\.authorSuggestions/);
-  const snap = between(app, "function loraSnapshot", "function loraTokensFromSnapshot");
+  // loraSnapshot 已外移至 lora_core.js
+  const snap = between(coreSrc, "function loraSnapshot", "function loraTokensFromSnapshot");
   assert.match(snap, /noTriggerNeeded:/);
   assert.doesNotMatch(snap, /authorSuggestions/);
 });

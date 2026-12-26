@@ -18,15 +18,17 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 
-// ── 純邏輯層：直接擷取 LORA_CORE + LORA_PERSIST_CORE ──────────────
-const coreStart = appSrc.indexOf("/* ==== LORA_CORE_START");
-const coreEnd = appSrc.indexOf("/* ==== LORA_PERSIST_CORE_END");
-assert.ok(coreStart >= 0 && coreEnd > coreStart, "找不到 LORA_CORE / LORA_PERSIST_CORE 標記");
-// 歷史合併函式位於歷史還原區段（獨立的純函式），另外取出
+// ── 純邏輯層：載入 lora_core.js（LORA_CORE + 已併入的 LORA_PERSIST_CORE）──────────
+const coreSrc = fs.readFileSync(path.join(ROOT, "lora_core.js"), "utf8");
+// 歷史合併函式位於 app.js 的歷史還原區段（獨立的純函式），另外取出
 const mergeStart = appSrc.indexOf("function loraMergeHistoryLoras(");
 const mergeEnd = appSrc.indexOf("function buildPositiveReusePlan(", mergeStart);
 assert.ok(mergeStart >= 0 && mergeEnd > mergeStart, "找不到 loraMergeHistoryLoras");
-const pureSrc = appSrc.slice(coreStart, coreEnd) + "\n" + appSrc.slice(mergeStart, mergeEnd);
+// 歷史合併函式用到 loraParseAuthor／loraNormGroups（在 LoraCore 上），先解構再接該區段
+const pureSrc = coreSrc +
+  "\nconst { loraParseAuthor, loraNormGroups, loraLinkCivState, loraApplyCivFetched," +
+  " loraUnlinkCivState, loraDownloadedAuthorState } = globalThis.LoraCore;\n" +
+  appSrc.slice(mergeStart, mergeEnd);
 
 const L = new Function(pureSrc + `
 return { loraParseAuthor, loraNormGroups, loraLinkCivState, loraApplyCivFetched,

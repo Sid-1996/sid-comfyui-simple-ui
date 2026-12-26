@@ -9,18 +9,20 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const tcSrc = fs.readFileSync(path.join(ROOT, "tag_categories.js"), "utf8");
+// 純資料層已自 app.js 外移成獨立檔案：直接載入 category_apply_core.js，搭配真正的分類表執行。
+const coreSrc = fs.readFileSync(path.join(ROOT, "category_apply_core.js"), "utf8");
 
+// app.js 以「CATEGORY_APPLY_PLANNER_START」開頭的註解，仍是分類套用 UI 區段的起點（第 15、17 項會用到）
 const a = appSrc.indexOf("/* ==== CATEGORY_APPLY_PLANNER_START");
-const b = appSrc.indexOf("/* ==== CATEGORY_APPLY_PLANNER_END");
-assert.ok(a >= 0 && b > a, "找不到 planner 標記");
-const pureSrc = appSrc.slice(a, b);
+assert.ok(a >= 0, "找不到 planner 界線標記");
 
 const win = { TagCategories: null };
 new Function("window", tcSrc)(win);
 assert.ok(win.TagCategories && typeof win.TagCategories.of === "function", "分類表載入失敗");
+new Function("window", coreSrc)(win);
+assert.ok(win.CategoryApplyCore && typeof win.CategoryApplyCore.caPlanApply === "function", "category_apply_core.js 載入失敗");
 
-const P = new Function("window", pureSrc +
-  "\nreturn { caNorm, caInfo, caIsGenericChar, caRoleGroup, caBuildCandidates, caPlanApply, caExtraResult, caMergeExtra, CA_CATS };")(win);
+const P = win.CategoryApplyCore;
 
 let passed = 0;
 function test(name, fn) {
@@ -212,7 +214,7 @@ test("14 Extra 合併去重且保留原始文字", () => {
 
 // 15. planner 不碰 neg / 生成設定
 test("15 資料層與 UI 層不碰負面提示詞與生成設定", () => {
-  const block = appSrc.slice(a, appSrc.indexOf("/* ── 刪圖", b));
+  const block = appSrc.slice(a, appSrc.indexOf("/* ── 刪圖", a));
   for (const s of ['$("neg")', "persistSettings", 'S.settings', '$("ckpt")', '$("steps")', '$("cfg")', '$("seed")']) {
     assert.ok(!block.includes(s), "分類套用不應出現 " + s);
   }
@@ -236,7 +238,7 @@ test("16 建立候選與規劃過程不寫入 Tags 狀態", () => {
 
 // 17. 提交只有一次 restore
 test("17 caCommit 只呼叫一次 Tags.restore", () => {
-  const block = appSrc.slice(a, appSrc.indexOf("/* ── 刪圖", b));
+  const block = appSrc.slice(a, appSrc.indexOf("/* ── 刪圖", a));
   const n = (block.match(/window\.Tags\.restore\(/g) || []).length;
   assert.equal(n, 1, "還原提交應恰好一次，實際 " + n);
 });

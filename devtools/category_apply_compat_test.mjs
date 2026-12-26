@@ -1,5 +1,5 @@
 // category_apply_compat_test.mjs — 推定分類資料（reconstructed）的隔離測試
-// 不開瀏覽器、不連服務：直接載入 app.js 的分類套用純資料／UI 區塊，搭配 tag_categories.js。
+// 不開瀏覽器、不連服務：直接載入 category_apply_core.js（純資料層）與 app.js 的分類套用 UI 區塊，搭配 tag_categories.js。
 // 執行：node devtools/category_apply_compat_test.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,13 +9,17 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const tc = fs.readFileSync(path.join(ROOT, "tag_categories.js"), "utf8");
+// 純資料層已自 app.js 外移成獨立檔案：先載入 category_apply_core.js，app.js 的 UI 區段再以解構取用。
+const caCore = fs.readFileSync(path.join(ROOT, "category_apply_core.js"), "utf8");
+// app.js 以「CATEGORY_APPLY_PLANNER_START」開頭的註解，是分類套用 UI 區段的起點
 const a = app.indexOf("/* ==== CATEGORY_APPLY_PLANNER_START");
-const b = app.indexOf("/* ==== CATEGORY_APPLY_PLANNER_END");
 const end = app.indexOf("/* ── 刪圖", a);
-assert.ok(a >= 0 && b > a && end > b, "找不到分類套用程式區塊");
+assert.ok(a >= 0 && end > a, "找不到分類套用程式區塊");
 
 const win = { TagCategories: null, Tags: null };
 new Function("window", tc)(win);
+new Function("window", caCore)(win);
+assert.ok(win.CategoryApplyCore && typeof win.CategoryApplyCore.caPlanApply === "function", "category_apply_core.js 載入失敗");
 
 let currentSel = [];
 let restored = null;
@@ -43,8 +47,7 @@ const stubValues = [$, esc, win, (m, k) => calls.toast.push([m, k]),
   () => { calls.openModal++; els.modalBody.innerHTML = ""; },
   () => { calls.closeModal++; }, () => { calls.closeLightbox++; },
   () => {}, () => {}, localStorage, { settings: {} }];
-const P = new Function("window", app.slice(a, b) +
-  "\nreturn { caHistoryData, caInfo, caBuildCandidates, caPlanApply, CA_RECON_WARNING };")(win);
+const P = win.CategoryApplyCore;
 const api = new Function(...stubNames, app.slice(a, end) +
   "\nreturn { CA, caOpen, caOnClick, caRender, caCommit, caCurrentPlan };")(...stubValues);
 

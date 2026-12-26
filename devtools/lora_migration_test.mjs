@@ -5,11 +5,10 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
-const a = app.indexOf("/* ==== LORA_CORE_START");
-const b = app.indexOf("/* ==== LORA_CORE_END", a);
-assert.ok(a >= 0 && b > a, "actual LoRA parser block is available");
-const L = new Function(app.slice(a, b) + `return { loraParseState, loraSerialize, loraNorm, loraCleanTriggers };`)();
+// lora_core.js 已自 app.js 外移成獨立檔案；直接載入後取 window.LoraCore。
+const coreSrc = fs.readFileSync(path.join(root, "lora_core.js"), "utf8");
+const L = new Function(coreSrc + "\nreturn globalThis.LoraCore;")();
+assert.ok(L && typeof L.loraParseState === "function", "lora_core.js 已載入並暴露 LoraCore");
 let serial = 1;
 const context = { crypto: { randomUUID() {
   const tail = String(serial++).padStart(12, "0");

@@ -11,7 +11,7 @@
 
   var VERSION = "prototype-ui/1";
 
-  // 與 app.js::caNorm 相同：底線／空白互通、大小寫不拘。
+  // 與 category_apply_core.js::caNorm（原 app.js）相同：底線／空白互通、大小寫不拘。
   function norm(s) {
     return String(s == null ? "" : s).toLowerCase().trim().replace(/[_\s]+/g, " ");
   }

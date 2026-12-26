@@ -1,5 +1,5 @@
 // lora_core_test.mjs — LoRA 純資料層與 Workflow 串接測試
-// 不開瀏覽器、不連 ComfyUI：直接從 app.js 擷取 LORA_CORE 區塊執行。
+// 不開瀏覽器、不連 ComfyUI：直接載入 lora_core.js（原自 app.js 外移的 LORA_CORE 區塊）。
 // 執行：node devtools/lora_core_test.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,21 +7,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 
-const a = appSrc.indexOf("/* ==== LORA_CORE_START");
-const b = appSrc.indexOf("/* ==== LORA_CORE_END");
-assert.ok(a >= 0 && b > a, "找不到 LORA_CORE 標記");
-const pureSrc = appSrc.slice(a, b);
-
-const L = new Function(pureSrc + `
-return { LORA_DEFAULT_WEIGHT, LORA_UI_MIN, LORA_UI_MAX, LORA_LIMIT,
-  loraNorm, loraWeight, loraNameOk, loraDisplay, loraSub, loraCleanTriggers,
-  loraParseItems, loraParseState, loraSerialize, loraFind, loraSet, loraRemove,
-  loraEnabled, loraSnapshot, loraTokensFromSnapshot, loraApplyToWorkflow, wf,
-  loraCleanTriggerList, loraNormGroups, loraCivitaiGroups, loraFingerprint, loraAuthorDefault,
-  loraParseAuthor, loraSuggestionCount, loraUnaddedSuggestions,
-  loraUnaddedSuggestionCount, loraReminderState, loraAddPlan };`)();
+const coreSrc = fs.readFileSync(path.join(ROOT, "lora_core.js"), "utf8");
+const L = new Function(coreSrc + "\nreturn globalThis.LoraCore;")();
+assert.ok(L && typeof L.loraParseState === "function", "lora_core.js 已載入並暴露 LoraCore");
 
 let passed = 0;
 function test(name, fn) {

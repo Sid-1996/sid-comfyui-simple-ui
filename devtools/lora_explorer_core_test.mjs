@@ -1,5 +1,5 @@
 // lora_explorer_core_test.mjs — LoRA 探索中心純資料層測試
-// 從 app.js 擷取 CIVITAI_CORE 區塊，不開瀏覽器、不連 Civitai。
+// 直接載入 civitai_core.js（原自 app.js 外移的 CIVITAI_CORE 區塊），不開瀏覽器、不連 Civitai。
 // 執行：node devtools/lora_explorer_core_test.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,12 +7,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const src = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
-const a = src.indexOf("/* ==== CIVITAI_CORE_START");
-const b = src.indexOf("/* ==== CIVITAI_CORE_END");
-assert.ok(a >= 0 && b > a, "找不到 CIVITAI_CORE 標記");
-const C = new Function(src.slice(a, b) + `
-return { CV_LEVELS, cvText, cvClassify, cvBestVersionInfo, cvBestVersion, cvImageSafety, cvSortItems, cvFilterItems, cvStatusKey, cvVersionUrl };`)();
+const coreSrc = fs.readFileSync(path.join(ROOT, "civitai_core.js"), "utf8");
+const C = new Function(coreSrc + "\nreturn globalThis.CivitaiCore;")();
+assert.ok(C && typeof C.cvClassify === "function", "civitai_core.js 已載入並暴露 CivitaiCore");
 
 let passed = 0;
 function test(name, fn) {

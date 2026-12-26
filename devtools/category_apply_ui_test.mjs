@@ -1,5 +1,5 @@
 // category_apply_ui_test.mjs — 分類套用 UI 層的無瀏覽器模擬測試
-// 用極小 DOM stub 執行 app.js 的 planner + UI 區塊，驗證渲染、事件、
+// 用極小 DOM stub 執行 category_apply_core.js + app.js 的 UI 區塊，驗證渲染、事件、
 // XSS 轉義、單次提交與不碰 neg／設定。執行：node devtools/category_apply_ui_test.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
 const tc = fs.readFileSync(path.join(ROOT, "tag_categories.js"), "utf8");
+// 純資料層已自 app.js 外移成獨立檔案；app.js 以「CATEGORY_APPLY_PLANNER_START」開頭的註解是 UI 區段的起點，
+// 區段內以 window.CategoryApplyCore 解構取用純資料層。
 const start = app.indexOf("/* ==== CATEGORY_APPLY_PLANNER_START");
 const end = app.indexOf("/* ── 刪圖", start);
 assert.ok(start >= 0 && end > start, "找不到分類套用程式區塊");
@@ -16,6 +18,8 @@ const src = app.slice(start, end);
 
 const win = { TagCategories: null, Tags: null };
 new Function("window", tc)(win);
+new Function("window", fs.readFileSync(path.join(ROOT, "category_apply_core.js"), "utf8"))(win);
+assert.ok(win.CategoryApplyCore && typeof win.CategoryApplyCore.caPlanApply === "function", "category_apply_core.js 載入失敗");
 
 let currentSel = [];
 let restored = null;

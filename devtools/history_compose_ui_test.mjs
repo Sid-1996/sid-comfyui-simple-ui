@@ -1,6 +1,6 @@
 // history_compose_ui_test.mjs — 素材增量組合（加入素材…）的 UI 層隔離測試
 //
-// 純資料 + stub DOM：從 app.js 抽出 planner 與 UI 區段於 vm 內執行。
+// 純資料 + stub DOM：載入 category_apply_core.js，再從 app.js 抽出 planner 與 UI 區段，於 vm 內執行。
 // 不開瀏覽器、不連服務、不碰正式 DB／localStorage／GPU。
 // 執行：node devtools/history_compose_ui_test.mjs
 import assert from "node:assert/strict";
@@ -11,6 +11,12 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+// 分類套用的純資料層已自 app.js 外移成獨立檔案：改為載入 category_apply_core.js，
+// 再解構出後面三段（WD14 planner、COMPOSE_PLANNER、COMPOSE_UI）會用到的同名函式。
+const caCoreSrc = fs.readFileSync(path.join(root, "category_apply_core.js"), "utf8");
+const CA_DESTRUCTURE = "\nconst { CA_CATS, CA_RECON_WARNING, caNorm, caWeight, caInfo, caHistoryData," +
+  " caIsGenericChar, caHasSeries, caIsCrossClothing, caIsCrossBody, caRoleGroup, caGroupNote," +
+  " caBuildCandidates, caPlanApply, caPromptTokens, caMergeExtra, caExtraResult } = window.CategoryApplyCore;\n";
 
 function sliceSection(startMark, endMark) {
   const a = app.indexOf(startMark);
@@ -19,7 +25,7 @@ function sliceSection(startMark, endMark) {
   return app.slice(a, b);
 }
 const section =
-  sliceSection("/* ==== CATEGORY_APPLY_PLANNER_START", "/* ==== CATEGORY_APPLY_PLANNER_END") + "\n" +
+  caCoreSrc + CA_DESTRUCTURE +
   sliceSection("function normKey(s)", "function rvResetResult()") + "\n" +
   sliceSection("/* ==== COMPOSE_PLANNER_START", "/* ==== COMPOSE_PLANNER_END") + "\n" +
   sliceSection("/* ==== COMPOSE_UI_START", "/* ==== COMPOSE_UI_END");

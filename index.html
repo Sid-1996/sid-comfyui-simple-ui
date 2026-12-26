@@ -478,11 +478,20 @@
   </div>
 </div>
 
+<!-- 載入順序是相依契約（與 AGENTS.md §4 對應，改動前先確認）：
+     dict → prompt_core 必須早於 tags（tags.js 載入時就用 Dict.esc 與 PromptComposer）；
+     tags 在 tag_categories／tag_semantics 之前載入，靠防衝檢查在函式內延後讀取；
+     smart_swap_core 需要 tag_semantics + tag_categories；
+     lora_core / civitai_core / category_apply_core / conflict_action_core / conflict_notice 是自足的純模組，只需早於 app；
+     app.js 最後載入，消費以上全部。 -->
 <script src="/dict.js"></script>
 <script src="/prompt_core.js"></script>
 <script src="/tags.js"></script>
 <script src="/tag_categories.js"></script>
 <script src="/lora_migration.js"></script>
+<script src="/lora_core.js"></script>
+<script src="/civitai_core.js"></script>
+<script src="/category_apply_core.js"></script>
 <script src="/tag_semantics.js"></script>
 <script src="/smart_swap_core.js"></script>
 <script src="/conflict_action_core.js"></script>
