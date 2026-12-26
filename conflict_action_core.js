@@ -16,7 +16,18 @@
   var LORA_PREFIX = "lora:";
 
   function txt(v) { return String(v == null ? "" : v).trim(); }
-  function norm(v) { return txt(v).toLowerCase().replace(/\s+/g, " "); }
+
+  /* 標籤正規化優先走 TagSemantics.normalize()（NFKC＋小寫＋底線/空白收斂），
+   * 與 tags.js 的 norm 口徑一致；語意模組缺席時退回本地實作（含底線收斂），
+   * 避免含底線的標籤在 planRemove／抑制表比對不到。
+   * 本專案的正規化以 TagSemantics 為準，不要在這裡另創規則。 */
+  function norm(v) {
+    var s = txt(v);
+    if (root.TagSemantics && typeof root.TagSemantics.normalize === "function") {
+      try { return root.TagSemantics.normalize(s); } catch (e) { /* 退回本地實作 */ }
+    }
+    return s.toLowerCase().replace(/[_\s]+/g, " ").trim();
+  }
 
   /* ── ① 指紋：動作對應鍵 ────────────────────────────────
    * 衝突物件沒有穩定 id，重算後索引會變；用「種類＋槽＋群組＋兩側的標籤與來源」

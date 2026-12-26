@@ -1,4 +1,4 @@
-/* conflict_notice.js — 生成前衝突提示的呈現層（純資料層，不碰 DOM）
+/* conflict_notice.js — 生成前衝突提示的呈現層（輸出字串 HTML；不碰 live DOM、localStorage、網路）
  *
  * 把衝突清單排成「看得懂、讀得完、點得動」的卡片內容：
  *   - hard 置頂、soft 摺疊成展開區塊、info 收成一行
@@ -9,6 +9,10 @@
  * 本模組不決定「有哪些動作」：動作由 conflict_action_core.js 判定，
  * app.js 算好後以 state 帶進來（actions / keptSides / pendingSides）。
  *
+ * 定位說明：本模組是「純渲染層」——renderHTML()／chipHTML() 產生的 HTML 字串與
+ * hard／soft 標題、按鈕文案都寫死在這裡；要改措辭或卡片結構就是改這個檔。
+ * 它不是像 prompt_core.js 那種不含 UI 文案的純資料層。
+ *
  * 設計約束（依 simple_ui/AGENTS.md）：原生 JS、IIFE、掛 window.ConflictNotice；
  * 無框架、無 build step、不碰 localStorage／網路／DOM。
  */
@@ -18,6 +22,9 @@
   var CHR_QUOTE = String.fromCharCode(34);
   var CHR_APOS = String.fromCharCode(39);
 
+  /* 自帶的 HTML 跳脫：刻意不依賴 window.Dict（避免載入順序耦合）。
+   * 與 dict.js esc 的差異：這版多跳脫單引號（較嚴格）。
+   * 兩份是刻意並存；修改任何一版的跳脫規則，都要同步檢查另一版差異是否有意。 */
   function esc(s) {
     var out = String(s == null ? "" : s)
       .split("&").join("&amp;")

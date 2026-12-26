@@ -36,6 +36,9 @@
     return [...new Set(tr(s, true).match(/[\u4e00-\u9fff]+/g) || [])];
   }
 
+  /* HTML 跳脫（動態 HTML 一律經這裡）。注意：本版不跳脫單引號；
+   * conflict_notice.js 有自帶的一份（多跳脫單引號，較嚴格，為維持該模組不依賴載入順序）。
+   * 兩份是刻意並存；修改任何一版的跳脫規則，都要同步檢查另一版差異是否有意。 */
   function esc(s) {
     return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   }
