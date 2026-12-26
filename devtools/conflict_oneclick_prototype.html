@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>【原型】生成前衝突提示・一鍵處理 — 互動原型</title>
+<!--
+  互動原型（Prototype），不是正式程式碼。
+  開啟方式：直接用瀏覽器開啟本檔（雙擊即可），不需建置步驟、不需網路、不需任何相依套件。
+  檔案路徑：C:\ComfyUI\simple_ui\devtools\conflict_oneclick_prototype.html
+  資料來源：全部為示意資料（mock），不含任何真實使用者資料、圖片或憑證。
+  正式實作時，本檔會被 app.js / prompt_core.js / tags.js 的真實資料取代；資料欄位刻意貼近真實衝突物件。
+-->
+<style>
+  :root{
+    --bg:#0e0e13; --surface:#17171f; --surface2:#1e1e29; --border:#2b2b38;
+    --text:#ecebf3; --muted:#8f8fa3; --accent:#8b7cff; --accent-weak:rgba(139,124,255,.13);
+    --accent-line:rgba(139,124,255,.45); --accent-solid:#6652e8;
+    --ok:#4ade80; --warn:#fbbf24; --err:#f87171;
+    --r-sm:8px; --r-md:12px; --r-lg:16px;
+    --font:"Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.6}
+  button{font-family:inherit;font-size:inherit;color:inherit}
+  .wrap{max-width:1180px;margin:0 auto;padding:16px 18px 40px}
+  .banner{
+    display:flex;gap:10px;align-items:flex-start;background:#2a2338;border:1px solid var(--accent-line);
+    border-radius:var(--r-md);padding:10px 14px;margin-bottom:14px
+  }
+  .banner b{color:#d9d2ff}
+  .banner .tagproto{
+    flex:none;background:var(--accent-solid);color:#fff;border-radius:99px;padding:2px 10px;font-size:11px;font-weight:700
+  }
+  h1{font-size:18px;margin:0 0 4px}
+  .sub{color:var(--muted);margin:0}
+  .cols{display:grid;grid-template-columns:340px 1fr;gap:16px;align-items:start}
+  @media (max-width:900px){.cols{grid-template-columns:1fr}}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:14px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0 0 8px;display:flex;align-items:center;gap:8px}
+  .muted{color:var(--muted)}
+  .meta{font-size:11px;color:var(--muted)}
+  .pillrow{display:flex;flex-wrap:wrap;gap:6px}
+  .pill{
+    display:inline-flex;align-items:center;gap:6px;background:var(--surface2);border:1px solid var(--border);
+    border-radius:99px;padding:3px 10px;font-size:12px
+  }
+  .pill .w{color:var(--muted);font-size:11px}
+  .pill .src{font-size:10px;padding:1px 6px;border-radius:99px;border:1px solid var(--border);color:var(--muted)}
+  .pill.lora{border-color:rgba(251,191,36,.35)}
+  .pill.lora .src{color:var(--warn);border-color:rgba(251,191,36,.35)}
+  .pill.off{opacity:.45;text-decoration:line-through}
+  .cfl{border-left:3px solid var(--border);padding-left:10px;margin:10px 0}
+  .cfl.hard{border-left-color:var(--err)}
+  .cfl.soft{border-left-color:var(--warn)}
+  .cfl.info{border-left-color:var(--muted)}
+  .cfl.resolved{opacity:.55}
+  .badge{font-size:11px;border-radius:99px;padding:1px 8px;border:1px solid var(--border);color:var(--muted)}
+  .badge.hard{color:var(--err);border-color:rgba(248,113,113,.4)}
+  .badge.soft{color:var(--warn);border-color:rgba(251,191,36,.4)}
+  .badge.info{color:var(--muted)}
+  .badge.ok{color:var(--ok);border-color:rgba(74,222,128,.4)}
+  .why{margin:2px 0 8px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;background:var(--accent-weak);border:1px solid var(--accent-line);
+    border-radius:99px;padding:3px 10px;cursor:pointer;font-size:12px
+  }
+  .chip:hover{background:rgba(139,124,255,.22)}
+  .chip[aria-pressed="true"]{background:var(--accent-solid);color:#fff;border-color:var(--accent-solid)}
+  .chip .src{font-size:10px;color:var(--muted)}
+  .chip[aria-pressed="true"] .src{color:#e7e2ff}
+  .panel{margin:8px 0 4px;border:1px dashed var(--accent-line);background:rgba(139,124,255,.07);border-radius:var(--r-md);padding:10px 12px}
+  .panel h4{margin:0 0 6px;font-size:13px}
+  .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .btn{
+    background:var(--surface2);border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 12px;cursor:pointer
+  }
+  .btn:hover{border-color:var(--accent-line)}
+  .btn.primary{background:var(--accent-solid);border-color:var(--accent-solid);color:#fff}
+  .btn.primary:hover{filter:brightness(1.1)}
+  .btn.ghost{background:transparent}
+  .btn.danger{border-color:rgba(248,113,113,.5);color:#ffd2d2}
+  .btn.sm{padding:3px 9px;font-size:12px}
+  .note{font-size:11px;color:var(--muted);margin-top:6px}
+  .note.warn{color:var(--warn)}
+  .promptbox{background:#0b0b10;border:1px solid var(--border);border-radius:var(--r-sm);padding:10px;font-size:12px;word-break:break-word}
+  .logitem{font-size:12px;padding:5px 0;border-bottom:1px dashed var(--border)}
+  .logitem:last-child{border-bottom:none}
+  .bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .bar .spacer{flex:1}
+  .k{margin:0 0 4px;font-size:14px;font-weight:700}
+  .k .badge{font-weight:400}
+  .loraRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+  .side{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="banner">
+    <span class="tagproto">原型</span>
+    <div>
+      <b>這是互動原型，不是正式程式碼。</b>
+      畫面內的標籤、LoRA、衝突資料全部是示意資料（mock），不含任何真實使用者資料、圖片或憑證。
+      正式實作會改用 <code>prompt_core.js</code> 的真實衝突物件與 <code>tags.js</code> 的真實選取狀態。
+    </div>
+  </div>
+
+  <h1>生成前衝突提示・一鍵處理（互動原型）</h1>
+  <p class="sub">操作流程：看到衝突卡 → 點標籤晶片 → 選「保留這個／移除這個／查看來源」 → 卡片與「已選標籤」即時更新。</p>
+
+  <div class="bar">
+    <button class="btn" id="btnUndo">↺ 復原上一步</button>
+    <button class="btn ghost" id="btnReset">重設示意資料</button>
+    <span class="spacer"></span>
+    <span class="meta" id="status">—</span>
+  </div>
+
+  <div class="cols">
+    <div>
+      <div class="card">
+        <h2>目前已選標籤 <span class="badge" id="selCount">0</span></h2>
+        <p class="meta">資料來源：localStorage <code>sel</code>（每筆 <code>{ t, w }</code>）。移除一個標籤會即時反映在這裡與下方提示詞預覽。</p>
+        <div class="pillrow" id="selRow"></div>
+      </div>
+
+      <div class="card">
+        <h2>本次使用的 LoRA</h2>
+        <div id="loraList"></div>
+      </div>
+
+      <div class="card">
+        <h2>送進模型的提示詞（預覽）</h2>
+        <div class="promptbox" id="promptBox">—</div>
+        <p class="note">實際實作時，LoRA 觸發詞由 <code>loraTokensFromSnapshot()</code> 併入（此處以示意邏輯演出）。</p>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>生成前衝突 <span class="badge" id="cflCount">0</span></h2>
+        <p class="meta">資料來源：<code>prompt_core.js → detectConflicts()</code>。欄位：level／kind／tags／sides(tag, source, sourceLabel)／slot／group／why。</p>
+        <div id="cflList"></div>
+      </div>
+
+      <div class="card">
+        <h2>處理紀錄</h2>
+        <div id="log"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ── 示意資料（mock）：欄位刻意貼近真實衝突物件 ───────────────── */
+  function initialState(){
+    return {
+      sel: [
+        { t:"1girl", w:1 },
+        { t:"purple eyes", w:1 },
+        { t:"long hair", w:1 },
+        { t:"silver hair", w:1 },
+        { t:"white shirt", w:1 },
+        { t:"sleeveless top", w:1 },
+        { t:"white dress", w:1 },
+        { t:"dress", w:1 },
+        { t:"school uniform", w:1 }
+      ],
+      loras: [
+        { name:"Amora.safetensors", display:"Amora ★ Star Savior", triggers:["blue eyes","blonde hair","1boy"], autoTrigger:true },
+        { name:"CharacterMix.safetensors", display:"CharacterMix v2", triggers:["1girl"], autoTrigger:true }
+      ],
+      conflicts: [
+        {
+          kind:"exclusive_slot", level:"hard", slot:"eye_color", group:"eye_color",
+          tags:["blue eyes","purple eyes"], categories:["character"],
+          sides:[
+            { tag:"blue eyes", source:"lora:Amora.safetensors", sourceLabel:"LoRA 觸發詞（Amora.safetensors）" },
+            { tag:"purple eyes", source:"sel", sourceLabel:"你選的標籤" }
+          ],
+          why:"同時出現兩種眼睛顏色：blue eyes、purple eyes，只能選一個。"
+        },
+        {
+          kind:"flag_exclusive", level:"hard", slot:null, group:"count",
+          tags:["1girl","1boy"], categories:["character"],
+          sides:[
+            { tag:"1girl", source:"sel", sourceLabel:"你選的標籤" },
+            { tag:"1boy", source:"lora:Amora.safetensors", sourceLabel:"LoRA 觸發詞（Amora.safetensors）" }
+          ],
+          why:"「1girl」跟「1boy」同時出現（角色數量），只能選一個。"
+        },
+        {
+          kind:"apparel_slot", level:"soft", slot:"apparel_top", group:"top",
+          tags:["white shirt","sleeveless top"], categories:["clothing"],
+          sides:[
+            { tag:"white shirt", source:"sel", sourceLabel:"你選的標籤" },
+            { tag:"sleeveless top", source:"sel", sourceLabel:"你選的標籤" }
+          ],
+          why:"有 2 件上衣同時出現：white shirt（你選的標籤）、sleeveless top（你選的標籤），可能不是你想要的。"
+        },
+        {
+          kind:"apparel_slot", level:"info", slot:"apparel_dress", group:"dress",
+          tags:["white dress","dress"], categories:["clothing"],
+          sides:[
+            { tag:"white dress", source:"sel", sourceLabel:"你選的標籤" },
+            { tag:"dress", source:"sel", sourceLabel:"你選的標籤" }
+          ],
+          why:"「white dress」跟「dress」是同一件連衣裙的不同說法，會一起送出。"
+        },
+        {
+          kind:"character_settings_mix", level:"soft", slot:null, group:"character_settings",
+          tags:["silver hair","blonde hair"], categories:["character"],
+          sides:[
+            { tag:"silver hair", source:"sel", sourceLabel:"你選的標籤" },
+            { tag:"blonde hair", source:"lora:Amora.safetensors", sourceLabel:"LoRA 觸發詞（Amora.safetensors）" }
+          ],
+          kinds:[ { kind:"hair_color", label:"頭髮顏色", a:["silver hair"], b:["blonde hair"] } ],
+          why:"這次融合會同時帶入兩套角色設定：頭髮顏色都重複了，可能不是你想要的。"
+        }
+      ],
+      undo: [],       // 動作堆疊：{ kind, ... }
+      openPanel: null // { cIndex, sideIndex }
+    };
+  }
+
+  let S = initialState();
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+  /* ── 工具 ─────────────────────────────────────────────────── */
+  function loraOf(name){ return S.loras.find(l => l.name === name) || null; }
+  function loraBySource(source){
+    if (!source) return null;
+    const m = /^lora:(.+)$/.exec(String(source));
+    if (!m) return null;
+    return loraOf(m[1]);
+  }
+  function selHas(tag){ return S.sel.some(s => s.t === tag); }
+  function sideLabel(side){
+    if (!side) return "";
+    const l = loraBySource(side.source);
+    return side.sourceLabel + (l ? "（目前" + (l.autoTrigger ? "會" : "不會") + "自動帶進提示詞）" : "");
+  }
+  function buildPrompt(){
+    const tags = S.sel.map(s => s.w === 1 ? s.t : "(" + s.t + ":" + s.w.toFixed(1) + ")");
+    S.loras.forEach(l => {
+      if (!l.autoTrigger) return;
+      l.triggers.forEach(t => { if (tags.indexOf(t) < 0) tags.push(t); });
+    });
+    return tags.join(", ");
+  }
+
+  /* ── 渲染 ─────────────────────────────────────────────────── */
+  function renderSel(){
+    $("selRow").innerHTML = S.sel.length
+      ? S.sel.map(s => '<span class="pill"><span>' + esc(s.t) + '</span>' +
+          (s.w !== 1 ? '<span class="w">×' + s.w.toFixed(1) + '</span>' : '') +
+          '<span class="src">你選的標籤</span></span>').join("")
+      : '<span class="meta">（還沒選標籤）</span>';
+    $("selCount").textContent = String(S.sel.length);
+  }
+
+  function renderLoras(){
+    $("loraList").innerHTML = S.loras.map(l =>
+      '<div class="loraRow">' +
+        '<span class="pill lora"><span>' + esc(l.display) + '</span>' +
+          '<span class="src">' + (l.autoTrigger ? "自動帶入" : "不自動帶入") + '</span></span>' +
+        l.triggers.map(t => '<span class="pill' + (l.autoTrigger ? "" : " off") + '"><span>' + esc(t) + '</span></span>').join("") +
+      '</div>').join("");
+  }
+
+  function kindLabel(c){
+    return ({
+      exclusive_slot:"互斥槽（眼色／髮色）",
+      flag_exclusive:"角色旗標互斥",
+      apparel_slot:"服裝槽重複",
+      character_settings_mix:"角色設定混用"
+    })[c.kind] || c.kind;
+  }
+
+  function renderConflicts(){
+    const box = $("cflList");
+    if (!S.conflicts.length) {
+      box.innerHTML = '<p class="meta">沒有待處理的衝突了。</p>';
+      $("cflCount").textContent = "0";
+      return;
+    }
+    box.innerHTML = S.conflicts.map((c, ci) => {
+      const chips = c.sides.map((s, si) => {
+        const active = S.openPanel && S.openPanel.ci === ci && S.openPanel.si === si;
+        return '<button class="chip" data-ci="' + ci + '" data-si="' + si + '" aria-pressed="' + (active ? "true" : "false") + '">' +
+          esc(s.tag) + '<span class="src">' + esc(s.sourceLabel) + '</span></button>';
+      }).join("");
+      const panel = (S.openPanel && S.openPanel.ci === ci) ? panelHtml(c, ci, S.openPanel.si) : "";
+      const resolvedNote = c.resolved ? '<div class="meta" style="margin-top:6px">已處理：' + esc(c.resolved) + '</div>' : "";
+      return '<div class="cfl ' + c.level + (c.resolved ? " resolved" : "") + '">' +
+        '<div class="k"><span class="badge ' + c.level + '">' + (c.level==="hard"?"直接打架":c.level==="info"?"小提醒":"可能重複") + '</span> ' +
+          esc(kindLabel(c)) + ' <span class="meta">slot=' + esc(c.slot || "—") + ' · group=' + esc(c.group || "—") + '</span></div>' +
+        '<div class="why">' + esc(c.why) + '</div>' +
+        '<div class="side">' + chips + '</div>' +
+        resolvedNote + panel +
+      '</div>';
+    }).join("");
+    $("cflCount").textContent = String(S.conflicts.length);
+  }
+
+  function panelHtml(c, ci, si){
+    const side = c.sides[si];
+    const other = c.sides[si === 0 ? 1 : 0];
+    const lora = loraBySource(side.source);
+    const srcText = (S.openPanel && S.openPanel.ci === ci && S.openPanel.sourceText) ? S.openPanel.sourceText : "";
+    let body =
+      '<h4>' + esc(side.tag) + (lora ? '（LoRA 觸發詞）' : '（你選的標籤）') + '</h4>' +
+      '<div class="meta">來源：' + esc(sideLabel(side)) + '</div>' +
+      '<div class="acts">' +
+        '<button class="btn primary sm" data-act="keep" data-ci="' + ci + '" data-si="' + si + '">保留這個</button>' +
+        '<button class="btn danger sm" data-act="drop" data-ci="' + ci + '" data-si="' + si + '">移除這個</button>' +
+        '<button class="btn sm" data-act="source" data-ci="' + ci + '" data-si="' + si + '">查看來源</button>' +
+        '<button class="btn ghost sm" data-act="close">關閉</button>' +
+      '</div>';
+    if (lora) {
+      body +=
+        '<div class="note warn">這個標籤不是「你選的標籤」，而是 LoRA 的觸發詞。移除它＝改 LoRA 的個人觸發詞設定，' +
+        '會影響這個 LoRA 未來所有生成。正式版可行的做法只有「本次生成暫不帶入」（關閉該 LoRA 的 autoTrigger），按下會一起做。</div>' +
+        '<div class="acts"><button class="btn danger sm" data-act="drop-lora" data-ci="' + ci + '" data-si="' + si + '">本次生成不再帶入這個觸發詞</button></div>';
+    } else {
+      body += (other ? '<div class="note">保留這個＝維持它，並把對面的「' + esc(other.tag) + '」標成待處理。</div>' : '');
+    }
+    if (srcText) body += '<div class="promptbox" style="white-space:pre-wrap;margin-top:8px">' + esc(srcText) + '</div>';
+    return '<div class="panel">' + body + '</div>';
+  }
+
+  function renderLog(){
+    if (!S.undo.length) { $("log").innerHTML = '<p class="meta">還沒動過任何衝突。</p>'; return; }
+    $("log").innerHTML = S.undo.slice().reverse().map(a =>
+      '<div class="logitem">' + esc(a.label) + '</div>').join("");
+  }
+
+  function renderAll(){
+    renderSel(); renderLoras(); renderConflicts(); renderLog();
+    $("promptBox").textContent = buildPrompt() || "—";
+    $("status").textContent = "已選 " + S.sel.length + " 個標籤 ・ 待處理衝突 " + S.conflicts.length + " 處 ・ 可復原 " + S.undo.length + " 步";
+    $("btnUndo").disabled = !S.undo.length;
+  }
+
+  /* ── 動作 ─────────────────────────────────────────────────── */
+  function logPush(a){ S.undo.push(a); }
+
+  function closeConflict(ci, note){
+    const c = S.conflicts[ci];
+    c.resolved = note;
+    S.conflicts = S.conflicts.filter((x, i) => i !== ci);
+    // 索引位移：把面板指向的索引一起修正
+    if (S.openPanel) S.openPanel = null;
+  }
+
+  function doKeep(ci, si){
+    const c = S.conflicts[ci];
+    const side = c.sides[si];
+    const other = c.sides[si === 0 ? 1 : 0];
+    logPush({ kind:"keep", ci:ci, si:si, label:"保留「" + side.tag + "」" });
+    c.keep = side.tag;
+    c.need = other ? other.tag : null;
+    S.openPanel = null;
+    renderAll();
+  }
+
+  function doDrop(ci, si){
+    const c = S.conflicts[ci];
+    const side = c.sides[si];
+    if (side.source === "sel" || side.source === "tag-db") {
+      const idx = S.sel.findIndex(s => s.t === side.tag);
+      if (idx >= 0) {
+        const removed = S.sel[idx];
+        S.sel.splice(idx, 1);
+        logPush({ kind:"sel-remove", ci:ci, si:si, removed:removed, label:"移除「" + side.tag + "」（你選的標籤）" });
+      }
+      closeConflict(ci, "已移除「" + side.tag + "」");
+    } else {
+      // LoRA 觸發詞：只能「本次不帶入」
+      doDropLora(ci, si);
+      return;
+    }
+    S.openPanel = null;
+    renderAll();
+  }
+
+  function doDropLora(ci, si){
+    const c = S.conflicts[ci];
+    const side = c.sides[si];
+    const lora = loraBySource(side.source);
+    if (!lora) return;
+    const prev = lora.autoTrigger;
+    lora.autoTrigger = false;
+    logPush({ kind:"lora-autotrigger", ci:ci, si:si, lora:lora.name, prev:prev,
+              label:"本次生成不再帶入 " + lora.display + " 的觸發詞" });
+    closeConflict(ci, "已停用 " + lora.display + " 的自動觸發詞（本次生成）");
+    S.openPanel = null;
+    renderAll();
+  }
+
+  function doSource(ci, si){
+    const c = S.conflicts[ci];
+    const side = c.sides[si];
+    const lora = loraBySource(side.source);
+    let txt;
+    if (lora) {
+      txt = "來源：LoRA 觸發詞（" + lora.display + "）\n" +
+            "這個標籤由 LoRA 的個人觸發詞清單帶進提示詞，不是你手動選的。\n" +
+            "要改它：LoRA 面板 → 該模型的「我的觸發詞」，或關閉「自動加入提示詞」。\n" +
+            "注意：觸發詞也可能同時是標籤庫裡的標籤；刪觸發詞不影響標籤庫。";
+    } else {
+      txt = "來源：你選的標籤\n" +
+            "這個標籤來自左側標籤庫的選取，資料存在 localStorage 的 sel（每筆 { t, w }）。\n" +
+            "要改它：底列已選標籤的 × 移除，或在標籤庫重新點選。\n" +
+            "影響範圍：只影響這次選取（會同步寫回 sel）。";
+    }
+    logPush({ kind:"source", ci:ci, si:si, label:"查看來源：" + side.tag });
+    S.openPanel = { ci:ci, si:si, sourceText:txt };
+    renderAll();
+  }
+
+  function undo(){
+    const a = S.undo.pop();
+    if (!a) return;
+    if (a.kind === "sel-remove") {
+      S.sel.push(a.removed);
+      const c = S.conflicts.find(x => x.resolved && x.resolved.indexOf(a.removed.t) >= 0);
+      if (c) { c.resolved = null; S.conflicts.push(c); }
+    } else if (a.kind === "lora-autotrigger") {
+      const l = loraOf(a.lora);
+      if (l) l.autoTrigger = a.prev;
+      const c = S.conflicts.find(x => x.resolved && x.resolved.indexOf(a.lora) >= 0);
+      if (c) { c.resolved = null; S.conflicts.push(c); }
+    } else if (a.kind === "keep") {
+      const c = S.conflicts[a.ci];
+      if (c) { delete c.keep; delete c.need; }
+    }
+    renderAll();
+  }
+
+  /* ── 事件 ─────────────────────────────────────────────────── */
+  document.addEventListener("click", function(e){
+    const chip = e.target.closest(".chip");
+    if (chip) {
+      const ci = +chip.dataset.ci, si = +chip.dataset.si;
+      if (S.openPanel && S.openPanel.ci === ci && S.openPanel.si === si) S.openPanel = null;
+      else S.openPanel = { ci:ci, si:si };
+      renderAll();
+      return;
+    }
+    const btn = e.target.closest("[data-act]");
+    if (btn) {
+      const act = btn.dataset.act;
+      const ci = +btn.dataset.ci, si = +btn.dataset.si;
+      if (act === "keep") doKeep(ci, si);
+      else if (act === "drop") doDrop(ci, si);
+      else if (act === "drop-lora") doDropLora(ci, si);
+      else if (act === "source") doSource(ci, si);
+      else if (act === "close") { S.openPanel = null; renderAll(); }
+      return;
+    }
+    if (e.target.closest("#btnUndo")) { undo(); return; }
+    if (e.target.closest("#btnReset")) { S = initialState(); renderAll(); return; }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
