@@ -4,7 +4,7 @@
 >
 > 一般使用者請看 [`README.md`](../README.md)；本專案的開發規範請看 [`AGENTS.md`](../AGENTS.md)。
 >
-> **文件版本與時效**：本文件描述的是本倉庫 `main` 分支在 2026-12-18 的程式碼狀態（專案版本請看 Git 提交紀錄）。**本文件以現行程式碼為準；文件與程式不一致時一律以程式碼為準**，並請在同一次改動裡把文件修好。
+> **文件版本與時效**：本文件描述的是本倉庫 `main` 分支在 2026-12-27 的程式碼狀態（專案版本請看 Git 提交紀錄）。**本文件以現行程式碼為準；文件與程式不一致時一律以程式碼為準**，並請在同一次改動裡把文件修好。
 
 ---
 
@@ -46,52 +46,6 @@
 
 
 > 「確認 ComfyUI 在跑」有兩種唯讀方式：直接開 <http://127.0.0.1:8188> 看它自己的介面；或跑 `python devtools/doctor.py`，它會用唯讀 GET 問 `/system_stats`、`/object_info/CheckpointLoaderSimple`、`/models/loras`。
-
-# Agent Quickstart — 從零把 Sid-simple-ui 架起來
-
-> 給第一次接手的 AI Coding Agent（或新來的開發者）。目標是讀完這份文件，就能在一台乾淨的 Windows 機器上把這套「一頁式生圖工作流」架起來並跑出第一張圖，不需要再問人。
->
-> 一般使用者請看 [`README.md`](../README.md)；本專案的開發規範請看 [`AGENTS.md`](../AGENTS.md)。
->
-> **文件版本與時效**：本文件描述的是本倉庫 `main` 分支在 2026-12-18 的程式碼狀態（專案版本請看 Git 提交紀錄）。**本文件以現行程式碼為準；文件與程式不一致時一律以程式碼為準**，並請在同一次改動裡把文件修好。
-
----
-
-## 0. 三十秒摘要
-
-1. 這是一個**頁面**，不是整套服務：使用者自己裝 ComfyUI，本專案只提供一個前端頁面。
-2. 跑起來只需要兩件事：本機有 **Python 3.10+**，以及**使用者自己啟動的 ComfyUI**。
-3. 啟動只有一行：`python server.py` → 開 <http://127.0.0.1:7860>。
-4. 一切都是本機的：沒有雲端、沒有 CDN、沒有第三方 Python 套件、沒有 build step。
-5. 動手前先跑 `python devtools/doctor.py`（唯讀自我檢查），它會告訴你缺什麼。
-
----
-
-## 1. 這是什麼專案、跟 ComfyUI 的關係
-
-- **Sid-simple-ui 是 ComfyUI 的外部單頁前端**，不是 ComfyUI 本體，也不是任何雲端繪圖服務。
-- 使用者自己安裝、自己啟動、自己維護 ComfyUI（含 Python、顯示卡驅動、模型、LoRA）。
-- 本專案提供：單頁介面（點標籤、按一顆生成鍵）、一個本機靜態伺服器（`server.py`）、以及把瀏覽器請求轉發給 ComfyUI 的反向代理。
-- **本 Repo 不包含**：ComfyUI、Checkpoint、LoRA、WD14 反推模型與其專用 venv、任何使用者資料、任何憑證。
-- **可選功能現況**：探索中心可以匿名瀏覽 Civitai 公開模型（不需要 API Key）；程式碼內另有「下載並安裝」按鈕，會把模型下載並安裝進 ComfyUI 的 LoRA 目錄（需要對外網路，且只在本專案的 Windows 環境下可用）。不需要就忽略。
-- 前端把提示詞、標籤、歷史等交給 ComfyUI 執行；**圖片由 ComfyUI 輸出到使用者的輸出資料夾**，本專案不保存圖片本體。
-
-一句話：**使用者自己準備 ComfyUI 與模型，你只要把這個頁面架起來。**
-
----
-
-## 2. 前置條件與檢查清單
-
-| # | 條件 | 怎麼確認（都是唯讀） | 沒過怎麼辦 |
-|---|---|---|---|
-| 1 | Windows 桌面環境 | — | 本專案以 Windows 為主要目標平台（DPAPI、tkinter 等只在 Windows 成立） |
-| 2 | Python 3.10 以上 | `python --version` | 升級 Python；或用 Windows 啟動器 `py server.py` |
-| 3 | 使用者已安裝 ComfyUI | 使用者自己的安裝 | 請使用者依 ComfyUI 官方文件自行安裝；**不要**代裝 |
-| 4 | ComfyUI 已啟動且在本機 | 開 <http://127.0.0.1:8188>，或跑 `python devtools/doctor.py` | 先請使用者啟動 ComfyUI；本專案不會自動猜位置（除非使用者自己設定 `COMFY_LAUNCH_CMD`） |
-| 5 | ComfyUI 有 Checkpoint | 右欄下拉有模型；或 doctor 的「ComfyUI 連線」段 | 把 `.safetensors` 放進 ComfyUI 的 `models/checkpoints` 再重啟 ComfyUI |
-| 6 | 需要 LoRA 時才要 | doctor 會列出可用 LoRA 數量 | 把 LoRA 放進 ComfyUI 的 `models/loras` |
-| 7 | 7860 埠號可用 | doctor 的「Sid-simple-ui 埠號」段 | 被占用就設定 `SIMPLE_UI_PORT`（見第 3 節） |
-| 8 | 資料目錄可寫 | doctor 的「資料目錄」段 | 檢查 `%LOCALAPPDATA%` 權限；多半不需要手動處理 |
 
 ### 2.1 平台支援：以 Windows 為主
 
@@ -163,9 +117,8 @@ python server.py
 | `WD14_PY` / `WD14_WORKER` | 未設定 | 圖片反推（WD14 EVA02）的 Python 與 Worker 路徑，選用 |
 | `WD14_VIT_PY` / `WD14_VIT_WORKER` | 未設定 | 圖片反推（WD14 ViT v3）的 Python 與 Worker 路徑，選用 |
 | `WD14_TMP` | `%LOCALAPPDATA%\SidSimpleUI\wd14-tmp` | 反推暫存圖目錄，選用 |
-
-| `CIVITAI_API` | `https://civitai.com/api/v1` | Civitai API 根路徑 | 只在隔離測試時覆寫成 mock；一般使用者不要設 |
-| `CIVITAI_DOWNLOAD_BASE` | `https://civitai.com/api/download/models` | Civitai 模型下載來源 | 同上，僅供隔離測試 |
+| `CIVITAI_API` | `https://civitai.com/api/v1` | Civitai API 根路徑；只在隔離測試時覆寫成 mock，一般使用者不要設 |
+| `CIVITAI_DOWNLOAD_BASE` | `https://civitai.com/api/download/models` | Civitai 模型下載來源；同上，僅供隔離測試 |
 
 以上變數集中在 `server.py` 開頭定義。文件有沒有漏列，`python devtools/doctor.py` 的「文件一致性」檢查會幫你抓。
 
@@ -288,6 +241,11 @@ python devtools/doctor.py --no-network   # 不對外連線，只做本機檔案�
 | `tag_semantics.js` | 標籤語意：canonical／alias／slot／互斥／來源權限。暴露 `window.TagSemantics` |
 | `smart_swap_core.js` | 智慧換角（Smart Swap）的純規則 planner。暴露 `window.SmartSwapCore` |
 | `lora_migration.js` | `ui.loras` v1→v2 的交易式遷移與安全備份。暴露 `window.LoraMigration` |
+| `lora_core.js` | LoRA 純資料層：`ui.loras` 解析與序列化、觸發詞清理、作者建議與採用紀錄、固定生圖 Workflow 與 LoRA 節點串接。暴露 `window.LoraCore` |
+| `civitai_core.js` | 探索中心純資料層：LoRA 版本對 Checkpoint 的適配分級、排序與篩選。暴露 `window.CivitaiCore` |
+| `category_apply_core.js` | 分類套用純資料層：標籤分類、候選建立、套用規劃、補充描述合併。暴露 `window.CategoryApplyCore` |
+| `conflict_action_core.js` | 生成前衝突處理的純邏輯（指紋、可做動作、移除計算、LoRA 觸發詞本次不帶入、復原堆疊）。暴露 `window.ConflictActionCore` |
+| `conflict_notice.js` | 生成前衝突提示卡的呈現層（輸出 HTML 字串）。暴露 `window.ConflictNotice` |
 | `server.py` | 標準庫 HTTP 伺服器：靜態檔、`/comfy/*` 反向代理、`/ws` 隧道、全部 `/api/*` 路由 |
 | `history_db.py` | SQLite 歷史資料庫（索引與 metadata 的唯一真相；圖片本體留在檔案系統） |
 | `comfy_lora_paths.py` | Windows 唯讀重建 ComfyUI 的 LoRA 搜尋路徑（不下載、不碰 GPU） |
@@ -302,7 +260,7 @@ python devtools/doctor.py --no-network   # 不對外連線，只做本機檔案�
 JavaScript 載入順序（改動前先看相依關係）：
 
 ```
-dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → tag_semantics.js → smart_swap_core.js → app.js
+dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → lora_core.js → civitai_core.js → category_apply_core.js → tag_semantics.js → smart_swap_core.js → conflict_action_core.js → conflict_notice.js → app.js
 ```
 
 其他目錄：
@@ -384,7 +342,12 @@ node --check prompt_core.js
 node --check tag_categories.js
 node --check tag_semantics.js
 node --check lora_migration.js
+node --check lora_core.js
+node --check civitai_core.js
+node --check category_apply_core.js
 node --check smart_swap_core.js
+node --check conflict_action_core.js
+node --check conflict_notice.js
 python -m py_compile server.py history_db.py comfy_lora_paths.py
 ```
 
@@ -416,7 +379,7 @@ python devtools/static_serving_test.py
 
 - 用**獨立 headless Chrome profile**（`devtools/cdp_lib.mjs` 會自建暫存 profile），**絕對不要**用使用者平常的瀏覽器資料。
 - 用 **mock 服務**取代正式服務：`python devtools/lora_mock_comfy.py --port 18188`、`python devtools/lora_mock_civitai.py --port 18189`。
-- 以隔離埠號起自己的 server：`COMFY_URL=http://127.0.0.1:18188 SIMPLE_UI_PORT=7861 python server.py`。
+- 以隔離埠號起自己的 server：`COMFY_URL=http://127.0.0.1:18188 SIMPLE_UI_PORT=7861 python server.py`。在 Windows 上還要把 `LOCALAPPDATA` 指向暫存資料夾（PowerShell：`$env:LOCALAPPDATA = "<暫存資料夾>"`）：`DATA_DIR` 內有金鑰檔、LoRA 設定與 Civitai 快取，只換埠號不會隔離這些。
 - 測完關掉自己開的分頁與服務，**不要**順手關掉使用者正在用的 7860／8188。
 - 會真實生圖（佔 GPU）的測試要先取得使用者同意。
 

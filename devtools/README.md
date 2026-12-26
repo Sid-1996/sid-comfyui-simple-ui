@@ -53,15 +53,15 @@
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
 | `lora_migration_test.mjs` | v1→v2 交易、backup/quarantine/retry、M1–M8 非物件列原始 JSON 保全 | `node devtools/lora_migration_test.mjs` | `vm` + 假 storage/crypto；無服務 |
-| `lora_core_test.mjs` | LoRA 正規化、權重、Trigger Words 清理、snapshot、Workflow 串接（含 0/1/多 LoRA） | `node devtools/lora_core_test.mjs` | 從 `app.js` 抽 `LORA_CORE` 區段；無瀏覽器、無 ComfyUI |
-| `lora_trigger_words_ui_test.mjs` | Trigger Words／作者建議 UX 的原始碼契約檢查（`app.js`、`app.css`、`server.py`） | `node devtools/lora_trigger_words_ui_test.mjs` | 靜態檢查；無瀏覽器、無服務 |
+| `lora_core_test.mjs` | LoRA 正規化、權重、Trigger Words 清理、snapshot、Workflow 串接（含 0/1/多 LoRA） | `node devtools/lora_core_test.mjs` | 直接載入 `lora_core.js`；無瀏覽器、無 ComfyUI |
+| `lora_trigger_words_ui_test.mjs` | Trigger Words／作者建議 UX 的原始碼契約檢查（`app.js`、`lora_core.js`、`app.css`、`server.py`） | `node devtools/lora_trigger_words_ui_test.mjs` | 靜態檢查；無瀏覽器、無服務 |
 | `lora_trigger_position_test.mjs` | LoRA 觸發詞排序與位置設定：預設「前面」順序（品質詞→觸發詞→標籤→自由文字）、切「最後」完全回到舊版順序、兩模式詞集合相同、`loraGroups` 與 `entry.lora` 來源旗標、觸發詞區段連續、同名標籤仍勝出、`autoTrigger=false` 不注入；附 `app.js`／`index.html` 靜態契約（預設 front、只認 end、設定控件存在） | `node devtools/lora_trigger_position_test.mjs` | 純 `vm` 載入 `prompt_core.js`；無瀏覽器、無服務、無 GPU |
 
 ## 5. Civitai Explorer／Personal API Key 測試
 
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
-| `lora_explorer_core_test.mjs` | 探索中心純資料：Checkpoint 辨識、排序、圖片安全分類、版本 URL | `node devtools/lora_explorer_core_test.mjs` | 從 `app.js` 抽 `CIVITAI_CORE`；不連 Civitai |
+| `lora_explorer_core_test.mjs` | 探索中心純資料：Checkpoint 辨識、排序、圖片安全分類、版本 URL | `node devtools/lora_explorer_core_test.mjs` | 直接載入 `civitai_core.js`；不連 Civitai |
 | `lora_explorer_api_test.py` | 探索中心後端路由（status/search/version），驗證 nsfw/cursor/錯誤分類 | `python devtools/lora_explorer_api_test.py` | 自起 mock Civitai + mock ComfyUI + 臨時 server（隨機 port）；**不連真實 Civitai／正式 7860/8188** |
 | `lora_personal_key_test.py` | 個人 API Key：DPAPI 保存、status/set/test/remove、Bearer 與 redirect 安全；用假金鑰 | `python devtools/lora_personal_key_test.py` | 臨時 `DATA_DIR` + mock Civitai + 隨機 port；**不呼叫真實 Civitai、不用真實 Key** |
 | `lora_personal_key_ui_test.mjs` | Key UI 靜態檢查：輸入框型態、清除、同源 header、不得寫 localStorage/URL | `node devtools/lora_personal_key_ui_test.mjs` | 只讀原始碼；無瀏覽器、無服務 |

@@ -32,7 +32,7 @@ Sid-simple-ui 是 ComfyUI 的**外部極簡生圖前端**：使用者自己安�
 
 產品目標：一屏到底、只有一個主要動作、錯誤訊息用白話、沒有死路。任何修改都不得破壞「猴子也能上手」的簡單性。
 
-公開 Repo 不包含 ComfyUI、模型、WD14 Worker、Civitai 下載功能或任何使用者資料。不要假設開發者本機環境存在。
+公開 Repo 不包含 ComfyUI、模型、WD14 Worker 或任何使用者資料；Repo 裡**有** LoRA「下載並安裝」的程式碼（見 §5.1 與 §10.2），但不含任何模型檔。不要假設開發者本機環境存在。
 
 ## 2. Repository 結構與檔案職責
 
@@ -47,13 +47,20 @@ tag_categories.js   標籤分類表；暴露 window.TagCategories（IIFE）
 tag_semantics.js    標籤語意基礎：canonical／alias／slot／互斥／來源權限；暴露 window.TagSemantics（IIFE）
 smart_swap_core.js  Smart Character Swap 的純規則 planner／逐項選擇／fingerprint；暴露 window.SmartSwapCore（IIFE）
 lora_migration.js   ui.loras v1→v2 的交易式遷移與安全備份；暴露 window.LoraMigration（IIFE）
+lora_core.js        LoRA 純資料層：ui.loras v1/v2 解析與序列化、觸發詞清理／去重／上限、作者建議與採用紀錄（含連結／套用／解除 Civitai 版本的持久化規則）、快照取詞、固定 Workflow wf() 與 LoRA 節點串接；暴露 window.LoraCore（IIFE）
+civitai_core.js     探索中心純資料層：LoRA 版本對 Checkpoint 的適配分級、最佳版本挑選、穩定排序與篩選、成熟內容判斷；暴露 window.CivitaiCore（IIFE）
+category_apply_core.js 分類套用純資料層：標籤→分類、候選建立、套用規劃、補充描述合併去重；暴露 window.CategoryApplyCore（IIFE）
+conflict_action_core.js 衝突處理的純邏輯：穩定指紋、每側可做動作與來源說明、移除計算、LoRA 觸發詞「本次不帶入」抑制表、記憶體復原堆疊；暴露 window.ConflictActionCore（IIFE）
+conflict_notice.js  生成前衝突提示卡的呈現層（分級／來源分組／可點晶片，輸出 HTML 字串）；暴露 window.ConflictNotice（IIFE）
+history_db.py       SQLite 歷史資料庫：歷史索引與 metadata 的唯一真相（圖片本體留在檔案系統）
 comfy_lora_paths.py Windows 唯讀重建 ComfyUI LoRA 搜尋路徑（Phase B1；不下載、不碰 GPU）
-r18.json            成人標籤資料
+r18.json            成人標籤資料（目前沒有 runtime 程式碼讀取它；成人標籤實際內嵌在 tags.js，只有 devtools/doctor.py 的核心檔案清單會檢查它存在）
 server.py           標準庫 HTTP 伺服器：靜態檔 + /comfy 代理 + /ws 隧道 + 所有 /api 路由
 assets/             介面圖片與 icon
 devtools/           開發者測試工具與歷史報告，不是一般使用者流程；見 devtools/README.md
-docs/               設計文件（基礎設計、架構決策）；目前為 tag-fusion-pipeline-design.md
+docs/               設計文件：agent-quickstart.md（agent 上手）、tag-fusion-pipeline-design.md、tag-fusion-pipeline-phase1-implementation.md、tag-taxonomy-alignment.md
 gen_assets.py       一次性產生介面素材的工具
+代辦項目.md         產品代辦項目與方向基準（不是技術債清單）；改產品功能前先讀開頭的「產品使命與不可偏離的原則」
 ui_control.ps1 /
 ui_panel.pyw /
 ui_panel.ps1        開發者本機輔助控制台，含環境專屬路徑；公開使用者不要使用
@@ -64,16 +71,19 @@ LICENSE             MIT
 `index.html` 的實際 `<script>` 順序（修改前先確認模組相依）：
 
 ```
-dict.js → prompt_core.js → tags.js → tag_categories.js → tag_semantics.js → lora_migration.js → smart_swap_core.js → app.js
+dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → lora_core.js
+→ civitai_core.js → category_apply_core.js → tag_semantics.js → smart_swap_core.js
+→ conflict_action_core.js → conflict_notice.js → app.js
 ```
 
-相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`smart_swap_core.js` 依賴 `window.TagSemantics` 與 `window.TagCategories`，因此 **tag_semantics.js 與 tag_categories.js 都必須早於 smart_swap_core.js**；語意模組缺席時 planner 一律保守保留，不做猜測。`app.js` 消費以上全部全域，必須最後載入。
+相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`smart_swap_core.js` 依賴 `window.TagSemantics` 與 `window.TagCategories`，因此 **tag_semantics.js 與 tag_categories.js 都必須早於 smart_swap_core.js**；語意模組缺席時 planner 一律保守保留，不做猜測。`lora_core.js` 自足（只在 `loraAdoptionRecord()` 防衛式使用 `crypto.randomUUID`），`app.js` 以解構 `const { … } = window.LoraCore` 沿用同名函式。`conflict_action_core.js` 選用 `TagSemantics.normalize()`（缺席時退回口徑相同的本地實作）；`civitai_core.js` 與 `category_apply_core.js` 也是自足的純模組（後者只在函式內延後讀取 `window.TagCategories`）。`conflict_notice.js` 不依賴任何其他模組（自帶 `esc()`）。`app.js` 消費以上全部全域，必須最後載入。`index.html` 的 `<script>` 區塊上方有同樣內容的相依註解，改順序時兩處一起改。
 
 ## 3. 技術架構
 
 - 前端：原生 HTML / CSS / JavaScript，沒有框架、沒有 build step、沒有外部 CDN 或外部字型。
 - 後端：`server.py` 只用 **Python 標準庫**；`comfy_lora_paths.py` 也只用標準庫（Windows only）。
-- 各 JS 檔案以 IIFE 包裹，透過 `window.*` 對外提供 API；`prompt_core.js` 與 `lora_migration.js` 是**純資料層**，不碰 DOM、不碰 localStorage、不發網路請求。
+- 各 JS 檔案以 IIFE 包裹，透過 `window.*` 對外提供 API。**純資料層**（不碰 DOM、不碰 localStorage、不發網路請求）：`prompt_core.js`、`tag_categories.js`、`tag_semantics.js`、`lora_migration.js`、`lora_core.js`、`civitai_core.js`、`category_apply_core.js`、`smart_swap_core.js`、`conflict_action_core.js`；`conflict_notice.js` 是**呈現層**（輸出 HTML 字串、含 UI 文案，同樣不碰 live DOM／localStorage／網路）。
+- `app.js` 內仍有一批以 `*_START／*_END` 註解標記的純邏輯區塊（devtools 測試靠字串擷取它們）。改動或搬移這些區塊前，先確認對應的 devtools 測試；要讓一段邏輯可獨立測試或重用時，比照 `lora_core.js`／`conflict_action_core.js` 的模式抽成獨立檔案。已外移的區塊會在原位置留下一行「已外移至 …」註解與解構；其中 `/* ==== CATEGORY_APPLY_PLANNER_START` 這個開頭刻意保留，因為多支 devtools 測試以它作為前後區段的界線。
 - 不任意引入 React、Vue、其他前端框架、Build System、外部字型或 CDN。
 
 ## 4. 前端模組、全域 API 與相容性
@@ -84,10 +94,15 @@ dict.js → prompt_core.js → tags.js → tag_categories.js → tag_semantics.j
 | 2 | `prompt_core.js` | PromptEntry 正規化、PromptModel v2、單一組裝入口 `compose()`、品質詞白名單 | `window.PromptModel`、`window.PromptComposer` | 無（`Dict` 由呼叫端注入） |
 | 3 | `tags.js` | 標籤渲染、選取、snapshot/restore、學習、個人統計與收藏、跨分頁同步 | `window.Tags` | `Dict`、`PromptComposer`（必要）；`TagCategories`（選用，有防衛檢查） |
 | 4 | `tag_categories.js` | 分類表（`of()`、`list()` 等） | `window.TagCategories`（`Object.freeze`） | 無 |
-| 5 | `tag_semantics.js` | 語意基礎：`normalize()`／`canonical()`／`aliasesOf()`／`slotOf()`／`isExclusive()`／`conflict()`／`canResolveConflict()`／`sourcePolicy()`／`version()` | `window.TagSemantics`（`Object.freeze`） | 無（純資料層） |
-| 6 | `lora_migration.js` | 交易式讀寫、備份寫入、quarantine、確認還原；寫入後讀回驗證 | `window.LoraMigration`（含 `keys`） | 無（storage 由呼叫端注入） |
-| 7 | `smart_swap_core.js` | 換角 planner：替換／新增／保留／待確認分類、角色數量與身分錨點閘門、逐項選擇、fingerprint | `window.SmartSwapCore`（`version`／`norm`／`planCharacterSwap`／`buildApplyView`／`fingerprint`） | `TagCategories`、`TagSemantics`（皆為選用，缺席時保守） |
-| 8 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
+| 5 | `lora_migration.js` | 交易式讀寫、備份寫入、quarantine、確認還原；寫入後讀回驗證 | `window.LoraMigration`（含 `keys`） | 無（storage 由呼叫端注入） |
+| 6 | `lora_core.js` | LoRA 純資料層：`ui.loras` v1/v2 解析與序列化、觸發詞清理／去重／上限、作者建議與採用紀錄、快照取詞、固定 Workflow `wf()` 與 `loraApplyToWorkflow()` | `window.LoraCore`（`Object.freeze`） | 無（`crypto.randomUUID` 有防衛檢查） |
+| 7 | `civitai_core.js` | 探索中心純資料層：`CV_LEVELS`、`cvClassify()`（版本對 Checkpoint 的適配分級）、`cvBestVersionInfo()`、`cvSortItems()`／`cvFilterItems()`、`cvImageSafety()`、`cvVersionUrl()`；含分級標籤與原因文案 | `window.CivitaiCore`（`Object.freeze`） | 無 |
+| 8 | `category_apply_core.js` | 分類套用純資料層：`CA_CATS`、`caInfo()`（標籤→分類）、`caHistoryData()`、`caBuildCandidates()`／`caPlanApply()`、`caExtraResult()`；含群組說明文案 | `window.CategoryApplyCore`（`Object.freeze`） | `TagCategories`（選用，有防衛檢查） |
+| 9 | `tag_semantics.js` | 語意基礎：`normalize()`／`canonical()`／`aliasesOf()`／`slotOf()`／`isExclusive()`／`conflict()`／`canResolveConflict()`／`sourcePolicy()`／`version()` | `window.TagSemantics`（`Object.freeze`） | 無（純資料層） |
+| 10 | `smart_swap_core.js` | 換角 planner：替換／新增／保留／待確認分類、角色數量與身分錨點閘門、逐項選擇、fingerprint | `window.SmartSwapCore`（`version`／`norm`／`planCharacterSwap`／`buildApplyView`／`fingerprint`） | `TagCategories`、`TagSemantics`（皆為選用，缺席時保守） |
+| 11 | `conflict_action_core.js` | 衝突處理純邏輯：穩定指紋（`fingerprint()`／`sideKey()`）、每側可做動作與來源說明、`planRemove()`、LoRA 觸發詞抑制表、記憶體復原堆疊 | `window.ConflictActionCore`（`Object.freeze`） | `TagSemantics`（選用：`normalize()`） |
+| 12 | `conflict_notice.js` | 衝突提示卡呈現層：`buildModel()` 分級（hard／soft／info）與來源分組、`renderHTML()` 輸出卡片 HTML；含 UI 文案 | `window.ConflictNotice`（`Object.freeze`） | 無（自帶 `esc()`） |
+| 13 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
 
 API 摘要（修改時沿用既有簽章）：
 
@@ -98,10 +113,17 @@ API 摘要（修改時沿用既有簽章）：
 - `window.TagCategories`：分類查詢（例如 `of()`）。
 - `window.TagSemantics`：語意查詢（`normalize()`、`canonical()`、`aliasesOf()`、`slotOf()`、`isExclusive()`、`conflict()`、`canResolveConflict()`、`sourcePolicy()`、`version()`）。**「同分類」不等於「互斥」**：互斥只由 slot 決定。目前只支援 `eye_color` 與 `hair_color`；`hair_length` 等不建立互斥規則。語意版本會算進 Smart Swap 的 fingerprint，版本一改舊預覽即失效。
 - `window.LoraMigration`：`safeSetJSON()`、`replaceJSON()`、`parseBackup()`、`writeRequests()`、`readAndMigrate()`、`saveState()`、`confirmBackup()`、`validateRecord()`、`keys`（`lora` / `backup` / `corrupt`）。
+- `window.LoraCore`：`loraParseState()`、`loraParseItems()`、`loraSerialize()`、`loraSet()`、`loraRemove()`、`loraSnapshot()`、`loraTokensFromSnapshot()`、`loraApplyToWorkflow()`、`wf()`、`loraWeight()`、`loraCleanTriggers()`、`loraAddPlan()`、`loraLinkCivState()`／`loraApplyCivFetched()`／`loraUnlinkCivState()`／`loraDownloadedAuthorState()`（作者建議的持久化規則）等。**LoRA 資料解析、Workflow 建構與 LoRA 節點串接只走這裡**；`app.js` 以解構沿用同名函式。
+- `window.ConflictActionCore`：`fingerprint()`、`sideKey()`、`sideActions()`、`sourceInfo()`、`planRemove()`、`suppressMap()`、`setSuppress()`／`clearSuppress()`／`isSuppressed()`／`filterLoras()`、`undoStack()`。抑制表與復原堆疊**只在記憶體**，不落地、不新增 localStorage key；寫入一律 fail-closed。
+- `window.ConflictNotice`：`buildModel()`、`renderHTML()`；摺疊狀態（`collapsed`／`softOpen`）由呼叫端帶入，重畫時必須照它畫，否則使用者的收合／展開會被翻掉。
+- `window.CivitaiCore`：`cvClassify()`、`cvBestVersionInfo()`／`cvBestVersion()`、`cvSortItems()`、`cvFilterItems()`、`cvImageSafety()`、`cvStatusKey()`、`cvVersionUrl()`、`CV_LEVELS`。**適配分級與排序只走這裡**；分級標籤與原因文案在 `cvClassify()` 的回傳值。
+- `window.CategoryApplyCore`：`caInfo()`、`caHistoryData()`、`caBuildCandidates()`、`caPlanApply()`、`caExtraResult()`／`caMergeExtra()`／`caPromptTokens()`、`caRoleGroup()`、`caGroupNote()`、`CA_CATS`、`CA_RECON_WARNING`。**分類套用的候選與套用規劃只走這裡**（只回傳新陣列，絕不寫回 `item.sel`）；`app.js` 的 COMPOSE_PLANNER 也以解構使用它。
 
 相容性注意：
 
 - 調整載入順序前，先確認上述依賴；`dict.js` 與 `prompt_core.js` **不能**排在 `tags.js` 之後。
+- HTML 跳脫有**兩份**：`dict.js` 的 `esc()`（不跳脫單引號）與 `conflict_notice.js` 自帶的 `esc()`（多跳脫單引號）。兩份刻意並存（後者不依賴載入順序）；改其中一份的規則時要同步檢查另一份。
+- 標籤正規化以 `TagSemantics.normalize()` 為基準（NFKC → 小寫 → 底線與空白收斂 → 去頭尾空白）。`tags.js` 與 `smart_swap_core.js` 的 `norm()`、`lora_core.js` 的 `loraNorm()`、`category_apply_core.js` 的 `caNorm()`、`app.js` 的 `normKey()` 各有一份本地實作，都把底線視同空白；`conflict_action_core.js` 優先呼叫 `TagSemantics.normalize()`。新增程式碼不要再複製一份 `norm()`，優先注入 `TagSemantics.normalize()`。
 - `Tags.restore()` 會切到手動排序以保留快照順序；`Tags.addTags()` 才是增量加入。兩者用途不同，不可互換。
 - 舊快照可能缺少 `autoTrigger`、`personalTriggers` 等欄位；讀取時須保留預設值（缺 `autoTrigger` 視為啟用）。
 - **Smart Swap 的個人 LoRA 觸發詞只做互斥替換**：觸發詞（`anchor.triggerTraits`）只用來找「同 slot 且明確互斥」的替換候選；**沒有互斥衝突時一律不得自動新增**，替換候選也預設不勾選，使用者勾選才生效。觸發詞本來就由 LoRA 機制單獨注入提示詞，planner 再加一次會重複並污染標籤清單。只有使用者親手輸入並確認的 `anchor.traits` 才有「預設套用」的待遇；作者詞維持 review／add 規則不變。
@@ -112,7 +134,7 @@ API 摘要（修改時沿用既有簽章）：
 
 ## 5. 後端 API 路由（`server.py`）
 
-伺服器沿用 `http.server` + `socketserver.ThreadingMixIn`，路由集中在 `do_GET` / `do_POST` 分派。新增路由比照辦理，不要把邏輯散到各處。
+伺服器沿用 `http.server` + `socketserver.ThreadingMixIn`，路由集中在 `do_GET` / `do_POST` / `do_PUT` 分派。新增路由比照辦理，不要把邏輯散到各處。
 
 ### 5.1 已確認的現行路由
 
@@ -120,6 +142,7 @@ API 摘要（修改時沿用既有簽章）：
 |---|---|---|---|
 | GET | `/` 等其他前端路徑 | `_static()` | 首頁；不存在的前端路由回退到 `index.html`；副檔名白名單 `ALLOWED` + `realpath()`/`commonpath()` 邊界檢查 |
 | GET/POST | `/comfy/*` | `_proxy()` | 透明代理到 `COMFY_URL` |
+| GET | `/comfy/simpleui/lora-path` | 內聯 | 一律回 404：橋接（bridge）的回應含本機絕對路徑，只由 `server.py` 後端自行取用，**不經瀏覽器代理** |
 | GET | `/ws?clientId=...` | `_ws_tunnel()` | WebSocket 隧道，需 `Sec-WebSocket-Key`，改寫 Host/Origin |
 | GET | `/open-output` | 內聯 | `os.startfile(OUTPUT_DIR)`；未設定回 409 `OUTPUT_DIR_UNSET` |
 | GET | `/api/status` | 內聯 | 回 `{comfy, output, external, output_ok, output_error}` |
@@ -128,6 +151,14 @@ API 摘要（修改時沿用既有簽章）：
 | GET | `/api/civitai/status?ckpt=...` | `_civitai_status()` | `identify_checkpoint(ckpt)`；回 `{ok, checkpoint, error?}`；ckpt 不合法 400 `CHECKPOINT_NAME_INVALID`。**匿名**，不碰 API Key |
 | GET | `/api/civitai/search?q=&sort=&period=&nsfw=&cursor=` | `_civitai_search()` | Civitai 公開模型搜尋；`q` 1–200 字、`sort`/`period` 白名單、`nsfw` 布林、`cursor` 分頁；回 `{ok, items, nextCursor, count}`。**匿名** |
 | GET | `/api/civitai/version?id=...` | `_civitai_version()` | `id` 必須 1–10 位數字；查單一版本的 `trainedWords`／圖片；回 `{ok, version}`；404 `CIVITAI_VERSION_NOT_FOUND`。**匿名** |
+| GET | `/api/civitai/suggestions?ids=...` | `_civitai_suggestions()` | 伺服器端快取的 Civitai 作者建議詞；`ids` 為逗號／空白分隔的版本 id（各 1–10 位數字）；回 `{ok, suggestions:{<id>:…}, count}`。**匿名** |
+| GET | `/api/lora-settings` | `_lora_settings_get()` | 讀伺服器端的 LoRA 設定副本（`lora_settings.json`）；回 `{ok, found, items, savedAt, hasPrevious}` |
+| PUT | `/api/lora-settings` | `_lora_settings_put()` | body `{"items":[...], "previous"?:[...]}`；需 `X-SimpleUI: 1` + Origin 同 host 白名單；上限 `LORA_SETTINGS_MAX_BYTES`（4 MiB），原子寫入；400 `BAD_JSON`／`ITEMS_INVALID`、413 `TOO_LARGE`、500 `SAVE_FAILED` |
+| POST | `/api/lora-recycle` | `_lora_recycle()` | body `{"name":"..."}`；同源守衛；經 ComfyUI 橋接確認 LoRA 實際位置後，才把模型檔移至資源回收筒（絕對路徑不回傳瀏覽器）。400 `LORA_NAME_INVALID`、503 `COMFY_OFFLINE`／`LORA_BRIDGE_UNAVAILABLE`、409 `LORA_PATH_AMBIGUOUS`／`LORA_PATH_ESCAPE`／`LORA_REPARSE_POINT`、500 `RECYCLE_FAILED` |
+| POST | `/api/civitai/download/start` | `_civitai_download_start()` | body `{"versionId":"..."}`；同源守衛；後端重新驗證 metadata、live roots 與檔案完整性後，才安裝進 ComfyUI 的 LoRA 目錄；400 `BAD_VERSION_ID`。**匿名**（不使用 API Key） |
+| POST | `/api/civitai/download/cancel` | `_civitai_download_cancel()` | body `{"versionId":"..."}`；同源守衛；要求停止進行中的下載；回 `{ok, cancelled, message}` |
+| GET | `/api/history`、`/api/history/status`、`/api/history/roots`、`/api/history/<id>`、`/api/history/image/<id>` | `_history_route_get()` | SQLite 歷史庫讀取：列表（`limit`／`cursor`／`q`／`favorite`）、狀態、根目錄、單筆詳情、圖片 bytes。單筆詳情找不到回 404 `IMAGE_NOT_FOUND`；未列出的 history 路徑回 404 `NOT_FOUND` |
+| POST | `/api/history/*` | `_history_route_post()` | `ingest`、`retry`、`rescan`、`roots`、`roots/confirm`、`user-meta`、`user-meta/reset`、`migrate`、`<id>/remove`、`<id>/delete`；全部需同源守衛（`_history_guard()`）：歷史寫入、待送重試、重掃、根目錄管理、使用者標記、一次性遷移、移除／刪圖 |
 | GET | `/api/civitai/key/status` | `_civitai_key_status()` | 唯讀；回 `{ok, configured, error}`，**永不回傳 Key 或密文** |
 | POST | `/api/check` | `_check_files()` | body `{"files":[...]}`；向 ComfyUI `/view` 發 HEAD 檢查是否存在；ComfyUI 沒開時全部當「還在」，避免誤刪歷史 |
 | POST | `/api/delete` | `_delete_file()` | 路徑邊界 + 類型 `output` + ComfyUI `/view` GET 串流 SHA-256 內容比對；任一不符即取消刪除 |
@@ -138,7 +169,7 @@ API 摘要（修改時沿用既有簽章）：
 | POST | `/api/civitai/key/test` | `_civitai_key_test()` | 讀本機金鑰，以 Bearer 呼叫固定官方 `/me`；只回 whitelist `{ok, username, tier}`，**不回 id/email/原始 body/Key**；409 `KEY_NOT_SET` |
 | POST | `/api/civitai/key/remove` | `_civitai_key_remove()` | 刪除本機金鑰檔；需同源守衛；回 `{ok, configured:false}` |
 
-`/api/check`、`/api/reverse`、`/start-comfy` 用 GET 會回 405 `use POST`；未列出的 POST 路徑回 404。
+`/api/check`、`/api/reverse`、`/start-comfy`、`/api/civitai/download/start`、`/api/civitai/download/cancel` 用 GET 會回 405 `use POST`；未列出的 POST 路徑回 404；`/api/lora-settings` 只接受 GET／PUT。
 
 ### 5.2 路由規則
 
@@ -159,7 +190,7 @@ API 摘要（修改時沿用既有簽章）：
 
 ### 6.2 生圖 Workflow（基礎 + 動態 LoRA）
 
-基礎 Workflow 在 `app.js::wf()`，固定節點：
+基礎 Workflow 在 `lora_core.js::wf()`（原為 app.js 內的 LORA_CORE 區塊，已外移成獨立檔案），固定節點：
 
 ```
 "1" CheckpointLoaderSimple → "2"/"3" CLIPTextEncode → "4" EmptyLatentImage
@@ -173,7 +204,7 @@ API 摘要（修改時沿用既有簽章）：
 - 正面與負面**共用同一條 CLIP 鏈**，KSampler 用最後的 MODEL。
 - 權重：`strength_model` / `strength_clip` 各自經過 `loraWeight()` 正規化；沒有分別設定時共用 `strength`。LoRA 節點上限由 `LORA_LIMIT`（100）約束。
 - **Trigger Words 不進 Workflow 節點**：由 `loraTokensFromSnapshot()` 從快照取出 `autoTrigger !== false` 的 `personalTriggers`，跨 LoRA 去重後由 PromptComposer 併入提示詞；快照仍完整保存所有觸發詞（即使不自動加入），以供歷史還原。作者建議是「目前 metadata」，不進快照／歷史。
-- 快照與歷史：`snapshotNow()` 把 `sel`、`pos/neg`、`entries`、`promptModel`、`loras`、尺寸/種子等一次取出；`ui.gallery` 的每筆記錄附带的 `loras` 就是 `loraSnapshot()` 結果，因此「重複使用」能還原 LoRA 與觸發詞。
+- 快照與歷史：`snapshotNow()` 把 `sel`、`pos/neg`、`entries`、`promptModel`、`loras`、尺寸/種子等一次取出；其中的 `loras` 就是 `loraSnapshot()` 結果，隨歷史記錄保存（歷史的正式真相在伺服器端 SQLite，見 §8.2），因此「重複使用」能還原 LoRA 與觸發詞。
 
 > 「Workflow 永遠固定」是舊描述；正確說法是**基礎 Workflow 固定，LoRA 節點依選取動態擴展**。
 
@@ -208,7 +239,7 @@ API 摘要（修改時沿用既有簽章）：
 |---|---|
 | `ui.extra` | 補充描述純文字（`#pos`） |
 | `ui.settings` | 偏好設定（checkpoint、尺寸、張數、品質詞開關、負面詞、種子等） |
-| `ui.gallery` | 歷史陣列，最多 24 筆；每筆含 `url`、`filename`、`seed`、`w`、`h`、`sel`、`extra`、`neg`、`prompt`、`loras`、`at` |
+| `ui.gallery` | 舊版瀏覽器端歷史陣列，最多 24 筆；每筆含 `url`、`filename`、`seed`、`w`、`h`、`sel`、`extra`、`neg`、`prompt`、`loras`、`at`。**歷史的正式真相在伺服器端 SQLite**（`history_db.py` → `%LOCALAPPDATA%\SidSimpleUI\history.sqlite3`）；`ui.gallery` 只保留作為一次性遷移來源與相容寫入，不再當歷史顯示來源，格式仍不可變 |
 | `ui.genLog` | 生成診斷環形緩衝，最多 50 筆；**不是**使用者可見歷史，可丟棄 |
 | `ui.learnedTags` | 常用標籤學習；現行格式 `{general, positive, negative}` 陣列物件，仍相容舊的陣列格式 |
 | `ui.moreCats` / `ui.selSortMode` / `ui.advOpen` | `"1"`/`"0"` 或 `auto`/`manual` 等簡單 UI 狀態 |
@@ -257,12 +288,12 @@ API 摘要（修改時沿用既有簽章）：
 
 - **本機保護：**Key 以 DPAPI 加密存於 `DATA_DIR`，原子寫入；明文不快取、不寫日誌；前端只見 `configured`／`error`。
 - **同源限制：**`/api/civitai/key`、`/api/civitai/key/test`、`/api/civitai/key/remove` 與 `/api/output-dir` 都要求 `X-SimpleUI: 1`，且 `Origin` 存在時必須是同 host 同 port 的 `http://127.0.0.1:<port>` 或 `http://localhost:<port>`；不符合回 403 `FORBIDDEN`。
-- **Bearer 附加限制：**`_civitai_auth_allowed()` 只允許 HTTPS、`civitai.com` 官方 host、port 443、無 URL 帳密；解析異常一律不附加 Bearer。目前公開搜尋、status、version **都是匿名 (`auth=False`)**；Key 僅用於 `/me` 連線測試，不得宣稱它已解鎖下載等功能。
+- **Bearer 附加限制：**`_civitai_auth_allowed()` 只允許 HTTPS、`civitai.com` 官方 host、port 443、無 URL 帳密；解析異常一律不附加 Bearer。目前公開搜尋、status、version、suggestions 與模型下載**都是匿名 (`auth=False`)**，不讀 API Key；Key 僅用於 `/me` 連線測試，不得宣稱它解鎖了其他功能。
 - **Redirect 安全：**帶 Bearer 的請求用 `_open_without_redirect()`；遇到 301/302/303/307/308 一律回 `REDIRECT_BLOCKED`，避免憑證跟著導向別的主機。
 - **圖片 URL 白名單：**Explorer 圖片只接受 `https://image.civitai.com`，port 443、無 userinfo、`..` 路徑段拒絕；只取中繼資料與縮圖網址，**不下載、不代理圖片**。
 - **不外洩憑證：**錯誤處理不回顯 HTTP body/header/Key/例外內容；`_civitai_me()` 不讀也不回 HTTPError body；侷限在白名單欄位。
 - **不授權不呼叫：**不得在測試或文件中呼叫真實 Civitai API；用 `lora_mock_civitai.py` 等 mock。不得擅自設定、測試或移除使用者的 Key。
-- **未實作不要寫成已實作：**模型下載／Download Worker／OAuth 都不在現行產品中（OAuth 是歷史設計，見 `devtools/reports/lora-oauth-s1-design.md`）。
+- **已實作／未實作以現行程式碼為準：**探索中心的 LoRA「下載並安裝」**已實作**（`/api/civitai/download/start`／`cancel`；需對外網路、僅 Windows，且 ComfyUI 端須安裝橋接以回報 LoRA 位置）。獨立的 Download Worker 與 OAuth 登入**不在**現行產品中（OAuth 是歷史設計，見 `devtools/reports/lora-oauth-s1-design.md`）；不要把它們寫成已實作。
 
 ## 11. 開發風格與修改原則
 
@@ -280,19 +311,27 @@ API 摘要（修改時沿用既有簽章）：
 node --check app.js
 node --check tags.js
 node --check dict.js
-node --check tag_categories.js
 node --check prompt_core.js
+node --check tag_categories.js
+node --check tag_semantics.js
 node --check lora_migration.js
+node --check lora_core.js
+node --check civitai_core.js
+node --check category_apply_core.js
+node --check smart_swap_core.js
+node --check conflict_action_core.js
+node --check conflict_notice.js
 python -m py_compile server.py
+python -m py_compile history_db.py
 python -m py_compile comfy_lora_paths.py
 python -m py_compile devtools/doctor.py
 ```
 
 - 測試工具、前置條件與隔離方式見 [`devtools/README.md`](devtools/README.md)；**不要**假設所有測試都需要正式 7860 與 8188。
-- `python devtools/doctor.py` 是唯讀環境自我檢查；其中「文件一致性」檢查會比對 `docs/agent-quickstart.md` 提到的檔名與 `server.py` 的環境變數，**對不上就回非零**（CI 會擋）。改了檔名或環境變數，記得一起改 quickstart。
+- `python devtools/doctor.py` 是唯讀環境自我檢查；其中「文件一致性」檢查會比對 `docs/agent-quickstart.md` 提到的檔名與 `server.py` 的環境變數，**對不上就回非零**（CI 會擋）。改了檔名或環境變數，記得一起改 quickstart。這項檢查**只比對 quickstart，不比對本文件**：改了模組清單、載入順序或路由時，本文件的 §2／§4／§5 要手動同步。上面的語法檢查清單與 `.github/workflows/ci.yml` 一致，新增 JS／Python 檔案時兩處一起補。CI 的 Node 單元測試步驟列出所有純 Node 的 `devtools/*_test.mjs`，新增這類測試時一起補進去——不在清單上的測試不受 CI 保護，曾經默默失效一段時間。
 - 依修改範圍執行實際測試，不要只依賴語法檢查。
 - UI 修改應盡可能透過瀏覽器操作驗證（載入、按鈕、Console 錯誤、版面不捲動）。
-- 需要隔離驗證時，使用獨立 Clone、Mock 服務與獨立 Port；不要連接正式服務。
+- 需要隔離驗證時，使用獨立 Clone、Mock 服務與獨立 Port；不要連接正式服務。啟動 `server.py` 做隔離驗證時**三個環境變數都要明確設定**：`SIMPLE_UI_PORT`（不要落到預設的 7860）、`COMFY_URL`（指向 mock）、`LOCALAPPDATA`（`DATA_DIR` 內有金鑰檔、`lora_settings.json`、`civitai_suggestions.json`，只隔離歷史資料庫並不夠）；開瀏覽器之前先確認它只在測試埠號上聆聽。
 - 不要為了追求測試數量執行沒有價值的測試；不要大量生成圖片或佔用 GPU 進行驗收。
 - 涉及 API 回傳格式、localStorage、代理、WS 或 API Key 的修改，必須做相容性回歸。
 
