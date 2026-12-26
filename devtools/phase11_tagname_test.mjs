@@ -4,7 +4,10 @@ import { launch, sleep } from './cdp_lib.mjs';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 const OUT = 'C:\\ComfyUI\\simple_ui\\devtools\\phase1_final_review';
-const URL = 'http://127.0.0.1:7860/?v=33';
+// 預設連正式 7860（T2／T9 會真實生成 2 張圖）；驗證時可用 SIMPLE_UI_URL 指向隔離實例＋mock ComfyUI，例如
+//   SIMPLE_UI_URL=http://127.0.0.1:7861 node devtools/phase11_tagname_test.mjs
+const BASE = (process.env.SIMPLE_UI_URL || 'http://127.0.0.1:7860').replace(/\/+$/, '');
+const URL = BASE + '/?v=33';
 const R = [];
 const check = (id, name, pass, detail) => { R.push({ id, name, pass: !!pass, detail }); console.log((pass ? 'PASS' : 'FAIL') + ' [' + id + '] ' + name + ' :: ' + JSON.stringify(detail)); };
 
@@ -12,6 +15,8 @@ const pills = cdp => cdp.eval(() => [...document.querySelectorAll('#selBar .pill
 const isAscii = s => !/[\u4e00-\u9fff]/.test(s);          // 沒有中文 → 顯示為英文原文
 const selCount = cdp => cdp.eval(() => document.querySelector('#selCount')?.textContent);
 const clickCat = (cdp, c) => cdp.eval(n => { const b = document.querySelector('#cats .cat[data-c="' + CSS.escape(n) + '"]'); if (b) { b.click(); return true; } return false; }, c);
+// 「更多分類」是開關，而且 ui.moreCats 會持久化：重新載入後它可能已經是展開的，只在收合時才點，免得反而把它收起來
+const openMoreCats = cdp => cdp.eval(() => { const b = document.querySelector('#cats .cat[data-act="moreCats"]'); if (!b) return false; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; });
 const clickTags = (cdp, list) => cdp.eval(ts => {
   const out = [];
   for (const t of ts) { const el = document.querySelector('#tags .tag[data-e="' + CSS.escape(t) + '"]'); if (el) { el.click(); out.push(t); } else out.push('MISS:' + t); }
@@ -72,7 +77,7 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     general: [{ en: 'mycustomtag', zh: '我的客製標籤' }], positive: [], negative: [] })));
   await cdp.send('Page.reload'); await sleep(2200); await waitReady(cdp);
   const catsAfter = await catList(cdp);
-  await cdp.eval(() => { const b = document.querySelector('#cats .cat[data-act="moreCats"]'); if (b) b.click(); });
+  await openMoreCats(cdp);
   await sleep(400);
   const hasLearned = await cdp.eval(() => !!document.querySelector('#cats .cat[data-c="已學習·一般"]'));
   const clicked = await clickCat(cdp, '已學習·一般');
@@ -136,13 +141,13 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
           learnedPositive: learnedNow.positive, learnedGeneral: learnedNow.general });
 
   // ── T9b 已學習·正向 分類仍顯示中文 ─────────────────────
-  await cdp.eval(() => { const b = document.querySelector('#cats .cat[data-act="moreCats"]'); if (b) b.click(); });
+  await openMoreCats(cdp);
   await sleep(400);
   const clickedLearned = await clickCat(cdp, '已學習·正向');
   await sleep(350);
   const learnedPositiveTags = await tagTexts(cdp);
   check('T9b', '已學習·正向 分類可開啟且內容正常', clickedLearned && learnedPositiveTags.length > 0,
-        { 已學習正向標籤: learnedPositiveTags.slice(0, 8) });
+        { 點到分類: clickedLearned, 已學習正向標籤: learnedPositiveTags.slice(0, 8) });
 
   // ── T10 冷啟動：使用者既有「已被污染」的 ui.learnedTags ──
   await cdp.eval(() => localStorage.setItem('ui.learnedTags', JSON.stringify({
