@@ -52,6 +52,7 @@ civitai_core.js     探索中心純資料層：LoRA 版本對 Checkpoint 的適�
 category_apply_core.js 分類套用純資料層：標籤→分類、候選建立、套用規劃、補充描述合併去重；暴露 window.CategoryApplyCore（IIFE）
 conflict_action_core.js 衝突處理的純邏輯：穩定指紋、每側可做動作與來源說明、移除計算、LoRA 觸發詞「本次不帶入」抑制表、記憶體復原堆疊；暴露 window.ConflictActionCore（IIFE）
 conflict_notice.js  生成前衝突提示卡的呈現層（分級／來源分組／可點晶片，輸出 HTML 字串）；暴露 window.ConflictNotice（IIFE）
+history_detail_core.js 歷史圖片「這張的設定」與「兩張比較」的純資料層：設定模型、標籤／LoRA／參數差異；暴露 window.HistoryDetailCore（IIFE）
 history_db.py       SQLite 歷史資料庫：歷史索引與 metadata 的唯一真相（圖片本體留在檔案系統）
 comfy_lora_paths.py Windows 唯讀重建 ComfyUI LoRA 搜尋路徑（Phase B1；不下載、不碰 GPU）
 r18.json            成人標籤資料（目前沒有 runtime 程式碼讀取它；成人標籤實際內嵌在 tags.js，只有 devtools/doctor.py 的核心檔案清單會檢查它存在）
@@ -73,16 +74,16 @@ LICENSE             MIT
 ```
 dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → lora_core.js
 → civitai_core.js → category_apply_core.js → tag_semantics.js → smart_swap_core.js
-→ conflict_action_core.js → conflict_notice.js → app.js
+→ conflict_action_core.js → conflict_notice.js → history_detail_core.js → app.js
 ```
 
-相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`smart_swap_core.js` 依賴 `window.TagSemantics` 與 `window.TagCategories`，因此 **tag_semantics.js 與 tag_categories.js 都必須早於 smart_swap_core.js**；語意模組缺席時 planner 一律保守保留，不做猜測。`lora_core.js` 自足（只在 `loraAdoptionRecord()` 防衛式使用 `crypto.randomUUID`），`app.js` 以解構 `const { … } = window.LoraCore` 沿用同名函式。`conflict_action_core.js` 選用 `TagSemantics.normalize()`（缺席時退回口徑相同的本地實作）；`civitai_core.js` 與 `category_apply_core.js` 也是自足的純模組（後者只在函式內延後讀取 `window.TagCategories`）。`conflict_notice.js` 不依賴任何其他模組（自帶 `esc()`）。`app.js` 消費以上全部全域，必須最後載入。`index.html` 的 `<script>` 區塊上方有同樣內容的相依註解，改順序時兩處一起改。
+相依重點：`tags.js` 在載入時就使用 `window.Dict.esc()`，並呼叫 `window.PromptComposer.isQualityWord()`，因此 **prompt_core.js 必須早於 tags.js**；`tag_categories.js` 雖在 tags.js 之後，但 tags.js 以 `window.TagCategories && ...` 防衛式讀取。`smart_swap_core.js` 依賴 `window.TagSemantics` 與 `window.TagCategories`，因此 **tag_semantics.js 與 tag_categories.js 都必須早於 smart_swap_core.js**；語意模組缺席時 planner 一律保守保留，不做猜測。`lora_core.js` 自足（只在 `loraAdoptionRecord()` 防衛式使用 `crypto.randomUUID`），`app.js` 以解構 `const { … } = window.LoraCore` 沿用同名函式。`conflict_action_core.js` 選用 `TagSemantics.normalize()`（缺席時退回口徑相同的本地實作）；`civitai_core.js` 與 `category_apply_core.js` 也是自足的純模組（後者只在函式內延後讀取 `window.TagCategories`）。`conflict_notice.js` 不依賴任何其他模組（自帶 `esc()`）。`history_detail_core.js` 選用 `CategoryApplyCore.caHistoryData()` 與 `TagSemantics.normalize()`（缺席時退回口徑相同的本地實作），自足可單獨載入。`app.js` 消費以上全部全域，必須最後載入。`index.html` 的 `<script>` 區塊上方有同樣內容的相依註解，改順序時兩處一起改。
 
 ## 3. 技術架構
 
 - 前端：原生 HTML / CSS / JavaScript，沒有框架、沒有 build step、沒有外部 CDN 或外部字型。
 - 後端：`server.py` 只用 **Python 標準庫**；`comfy_lora_paths.py` 也只用標準庫（Windows only）。
-- 各 JS 檔案以 IIFE 包裹，透過 `window.*` 對外提供 API。**純資料層**（不碰 DOM、不碰 localStorage、不發網路請求）：`prompt_core.js`、`tag_categories.js`、`tag_semantics.js`、`lora_migration.js`、`lora_core.js`、`civitai_core.js`、`category_apply_core.js`、`smart_swap_core.js`、`conflict_action_core.js`；`conflict_notice.js` 是**呈現層**（輸出 HTML 字串、含 UI 文案，同樣不碰 live DOM／localStorage／網路）。
+- 各 JS 檔案以 IIFE 包裹，透過 `window.*` 對外提供 API。**純資料層**（不碰 DOM、不碰 localStorage、不發網路請求）：`prompt_core.js`、`tag_categories.js`、`tag_semantics.js`、`lora_migration.js`、`lora_core.js`、`civitai_core.js`、`category_apply_core.js`、`smart_swap_core.js`、`conflict_action_core.js`、`history_detail_core.js`；`conflict_notice.js` 是**呈現層**（輸出 HTML 字串、含 UI 文案，同樣不碰 live DOM／localStorage／網路）。
 - `app.js` 內仍有一批以 `*_START／*_END` 註解標記的純邏輯區塊（devtools 測試靠字串擷取它們）。改動或搬移這些區塊前，先確認對應的 devtools 測試；要讓一段邏輯可獨立測試或重用時，比照 `lora_core.js`／`conflict_action_core.js` 的模式抽成獨立檔案。已外移的區塊會在原位置留下一行「已外移至 …」註解與解構；其中 `/* ==== CATEGORY_APPLY_PLANNER_START` 這個開頭刻意保留，因為多支 devtools 測試以它作為前後區段的界線。
 - 不任意引入 React、Vue、其他前端框架、Build System、外部字型或 CDN。
 
@@ -102,7 +103,8 @@ dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.
 | 10 | `smart_swap_core.js` | 換角 planner：替換／新增／保留／待確認分類、角色數量與身分錨點閘門、逐項選擇、fingerprint | `window.SmartSwapCore`（`version`／`norm`／`planCharacterSwap`／`buildApplyView`／`fingerprint`） | `TagCategories`、`TagSemantics`（皆為選用，缺席時保守） |
 | 11 | `conflict_action_core.js` | 衝突處理純邏輯：穩定指紋（`fingerprint()`／`sideKey()`）、每側可做動作與來源說明、`planRemove()`、LoRA 觸發詞抑制表、記憶體復原堆疊 | `window.ConflictActionCore`（`Object.freeze`） | `TagSemantics`（選用：`normalize()`） |
 | 12 | `conflict_notice.js` | 衝突提示卡呈現層：`buildModel()` 分級（hard／soft／info）與來源分組、`buildUndoModel()` 復原列、`renderHTML()` 輸出卡片 HTML；含 UI 文案 | `window.ConflictNotice`（`Object.freeze`） | 無（自帶 `esc()`） |
-| 13 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
+| 13 | `history_detail_core.js` | 歷史圖片設定模型：`buildDetail()`（模型／尺寸／種子／步數／CFG／取樣器／LoRA／標籤／補充描述／負面／完整提示詞）、`buildCompare()`（標籤／LoRA／參數差異與可否比較的判定）；純函式、不改寫來源 item | `window.HistoryDetailCore`（`Object.freeze`） | `CategoryApplyCore`、`TagSemantics`（皆為選用，缺席時退回本地判定） |
+| 14 | `app.js` | 把上述模組接成完整流程；DOM/網路/localStorage 都在這一層 | 無（不掛全域） | 以上全部 |
 
 API 摘要（修改時沿用既有簽章）：
 
@@ -321,6 +323,7 @@ node --check category_apply_core.js
 node --check smart_swap_core.js
 node --check conflict_action_core.js
 node --check conflict_notice.js
+node --check history_detail_core.js
 python -m py_compile server.py
 python -m py_compile history_db.py
 python -m py_compile comfy_lora_paths.py

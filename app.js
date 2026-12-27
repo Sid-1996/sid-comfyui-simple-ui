@@ -47,7 +47,7 @@
     histModalLoading: false, histModalError: "", histModalSeq: 0,
     histPending: loadJSON("ui.historyPending", []), histMigrateDone: false,
     histRoots: [], histRootError: "",
-    results: [], lbList: [], lbIndex: 0, queue: 0,
+    results: [], lbList: [], lbIndex: 0, queue: 0, lbCmp: null,
     ws: null, t0: 0, seedUsed: null,
     loras: [], loraMigration: null, loraMigrationBlocked: false,
     loraList: [], loraListState: "idle", loraListError: "", loraMeta: {},
@@ -1774,6 +1774,10 @@
           ? "標籤是從圖片重新推測的，不是原始 Prompt；只提供預覽，需你逐項確認。"
           : "只換角色特徵；服裝、動作、背景與補充描述預設保留，確認後才寫入。";
     }
+    // 選單一律先收；設定面板開著就跟著換圖；比較捷徑依「加入比較」的狀態顯示
+    closeLbMenus();
+    if (!$("lbDetail").hidden) paintLbDetail();
+    paintLbCmpChip();
   }
 
   function lbStep(d) {
@@ -1783,9 +1787,244 @@
   }
 
   function closeLightbox() {
+    closeLbMenus();
+    lbSetDetail(false);
+    closeDialog($("compareView"));
     closeDialog($("lightbox"));
     $("lbImg").src = "";
   }
+
+  /* ── 燈箱：動作列選單／這張的設定／加入比較 ─────────────────
+     兩個新功能都只讀歷史 item：模型由 HistoryDetailCore（純資料層）產生，
+     這裡只負責排版與開合。不改歷史資料，也不動目前的提示詞與設定。 */
+  function hdCore() { return window.HistoryDetailCore || null; }
+
+  // 收起燈箱的兩個選單；回傳「是否真的收了任何一個」，Esc 就靠它決定要不要繼續關燈箱
+  function closeLbMenus(except) {
+    let closed = false;
+    document.querySelectorAll(".lb-menu").forEach(m => {
+      if (m !== except && m.open) { m.open = false; closed = true; }
+    });
+    return closed;
+  }
+
+  function lbSetDetail(open) {
+    const panel = $("lbDetail"), btn = $("lbDetailBtn");
+    if (!panel || !btn) return;
+    panel.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    $("lightbox").classList.toggle("lb-detail-on", open);
+    if (open) paintLbDetail();
+  }
+
+  // 權重顯示：1.2 → ×1.2、1 → 不特別標示
+  function lbWeight(w) {
+    const n = Math.round(Number(w) * 100) / 100;
+    return Number.isFinite(n) ? String(n) : "1";
+  }
+
+  function paintLbDetail() {
+    const body = $("lbDetailBody");
+    const it = S.lbList[S.lbIndex];
+    const core = hdCore();
+    if (!body) return;
+    if (!it || !core) {
+      body.innerHTML = '<p class="lbd-sub">目前無法顯示這張圖的設定。</p>';
+      return;
+    }
+    const d = core.buildDetail(it);
+    const cmp = lbCmpState(it);
+    const sub = t => '<p class="lbd-sub">' + t + '</p>';
+    let html = sub("這張圖送進 ComfyUI 時用的設定。只是查看，不會改到你目前的作品。");
+    html += cmp === "self"
+      ? '<button type="button" class="btn btn-soft lbd-cmp" data-lb-act="cmp-clear">已加入比較 · 取消</button>'
+      : '<button type="button" class="btn btn-soft lbd-cmp" data-lb-act="cmp-add" title="先記住這張，再切到另一張圖，就能並列看兩張的差異">加入比較</button>';
+    if (d.dataKind === "reconstructed") {
+      html += '<p class="lbd-warn"><b>推定資料</b>：這張圖沒有保存原始標籤。下面的詞是從當時的提示詞切出來的，無法分辨標籤、自由文字與品質詞。</p>';
+    }
+
+    // 生成設定
+    html += '<h3>生成設定</h3><dl class="lbd-kv">' + d.settings.map(s =>
+      '<dt>' + esc(s.label) + '</dt><dd' + (s.title ? ' title="' + esc(s.title) + '"' : '') + '>' +
+      (s.ok ? esc(s.value) : '<span class="lbd-sub">—</span>') + '</dd>').join("") + '</dl>';
+
+    // LoRA
+    html += '<h3>LoRA' + (d.lorasKnown ? ' <span class="lbd-sub">' + d.loras.length + ' 個</span>' : '') + '</h3>';
+    if (!d.lorasKnown) html += sub("這張圖的紀錄沒有保存 LoRA 資料。");
+    else if (!d.loras.length) html += sub("這張圖沒有使用 LoRA。");
+    else html += d.loras.map(l => {
+      const trig = l.triggers.length
+        ? '<div class="lbd-sub">觸發詞：' + esc(l.triggers.join("、")) + (l.autoTrigger ? "" : "（不自動帶入）") + '</div>'
+        : '<div class="lbd-sub">沒有觸發詞</div>';
+      const w = l.strength == null ? "" : ' <span class="lbd-lora-w">×' + lbWeight(l.strength) + '</span>';
+      return '<div class="lbd-lora"><div title="' + esc(l.name) + '">' + esc(l.display || l.name) + w + '</div>' + trig + '</div>';
+    }).join("");
+
+    // 標籤
+    html += '<h3>已選標籤' + (d.dataKind === "original" ? ' <span class="lbd-sub">' + d.tags.length + ' 個</span>' : '') + '</h3>';
+    if (d.dataKind === "original") {
+      html += d.tags.length
+        ? '<div class="lbd-chips">' + d.tags.map(t =>
+            '<span class="lbd-chip" title="' + esc(t.t) + '">' + esc(t.t) +
+            (t.w !== 1 ? '<b>×' + lbWeight(t.w) + '</b>' : "") + '</span>').join("") + '</div>'
+        : sub("這張圖沒有選標籤。");
+    } else if (d.dataKind === "reconstructed") {
+      html += d.tokens.length
+        ? '<div class="lbd-chips">' + d.tokens.map(t => '<span class="lbd-chip">' + esc(t) + '</span>').join("") + '</div>'
+        : sub("無法從提示詞切出可用的詞。");
+    } else {
+      html += sub("這張圖的紀錄沒有保存標籤資料。");
+    }
+
+    // 補充描述／負面
+    const textBlock = (label, known, value) => '<h3>' + label + '</h3>' + (!known
+      ? sub("這張圖的紀錄沒有保存" + label + "。")
+      : (String(value || "").trim() ? '<p class="lbd-text">' + esc(value) + '</p>' : sub("（空白）")));
+    html += textBlock("補充描述", d.extraKnown, d.extra);
+    html += textBlock("負面提示詞", d.negKnown, d.neg);
+
+    // 實際送出的完整提示詞
+    if (d.prompt) {
+      html += '<details class="lbd-prompt"><summary>完整正面提示詞（實際送出）</summary>' +
+        '<pre>' + esc(d.prompt) + '</pre>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-lb-act="copy">複製</button></details>';
+    }
+    if (d.missing.length) {
+      html += '<p class="lbd-warn"><b>資料不完整</b>：這張圖的紀錄沒有保存 ' + esc(d.missing.join("、")) + '。</p>';
+    }
+    body.innerHTML = html;
+    body.scrollTop = 0;
+  }
+
+  function onLbDetailClick(e) {
+    const btn = e.target instanceof Element ? e.target.closest("[data-lb-act]") : null;
+    const it = S.lbList[S.lbIndex];
+    if (!btn || !it) return;
+    const act = btn.dataset.lbAct;
+    if (act === "cmp-add") lbCmpAdd(it);
+    else if (act === "cmp-clear") S.lbCmp = null;
+    else if (act === "copy") {
+      const d = hdCore().buildDetail(it);
+      navigator.clipboard.writeText(d.prompt || "").then(
+        () => toast("已複製這張圖的提示詞", "ok"),
+        () => toast("複製失敗，請展開提示詞後選取文字再複製", "warn", 5000));
+      return;
+    } else return;
+    paintLbDetail();
+    paintLbCmpChip();
+  }
+
+  /* 「加入比較」只記在記憶體：關掉頁面就清空，不落地、不新增 localStorage key。 */
+  function lbSameImage(a, b) {
+    if (a.image_id != null && b.image_id != null) return a.image_id === b.image_id;
+    return (a.url || "") === (b.url || "");
+  }
+  function lbCmpState(it) {
+    if (!S.lbCmp || !it) return "none";
+    return lbSameImage(S.lbCmp.item, it) ? "self" : "other";
+  }
+  function lbCmpAdd(it) {
+    S.lbCmp = { item: it };
+    toast("已加入比較。接著切到另一張圖，就能並列看兩張的差異。", "ok", 4200);
+  }
+  function paintLbCmpChip() {
+    const chip = $("lbCmpChip");
+    const it = S.lbList[S.lbIndex];
+    if (!chip) return;
+    const st = lbCmpState(it);
+    chip.hidden = st === "none";
+    if (st === "none") { chip.textContent = ""; chip.title = ""; return; }
+    const name = (S.lbCmp.item && S.lbCmp.item.filename) || "這張圖";
+    chip.textContent = st === "self" ? "已加入比較" : "和這張比較";
+    chip.title = st === "self"
+      ? "「" + name + "」已在比較清單裡。切到另一張圖就能比較。"
+      : "和加入比較的那張（" + name + "）比較模型、LoRA、標籤與參數。";
+  }
+  function onLbCmpChip() {
+    const it = S.lbList[S.lbIndex];
+    if (!it || !S.lbCmp) return;
+    if (lbCmpState(it) === "other") openCompare(S.lbCmp.item, it);
+    else toast("再開另一張圖，就能和加入比較的那張比較。", "ok", 3000);
+  }
+
+  // 比較視窗：左邊是先加入比較的那張，右邊是目前這張；全部唯讀
+  function openCompare(slotItem, it) {
+    const core = hdCore();
+    const body = $("cmpBody");
+    if (!core || !body) return;
+    const m = core.buildCompare(slotItem, it);
+    const list = items => items.length ? '<ul>' + items.join("") + '</ul>' : '<p class="lbd-sub">（沒有）</p>';
+    const side = (x, src, tag) =>
+      '<figure class="cmp-side"><img src="' + esc(src.url || "") + '" alt="' + esc(x.filename) + '">' +
+      '<figcaption><b>' + tag + '</b> ' + esc(x.filename) + '</figcaption></figure>';
+    const notComparable = '<p class="lbd-sub">無法比較這一項（見上方說明）。</p>';
+    const sameNote = (c, unit, n) => (!c.aOnly.length && !c.bOnly.length && !c.changed.length)
+      ? (n ? unit + "完全一樣（" + n + " 個）" : "兩張都沒有" + unit)
+      : (n ? "兩張相同的" + unit + " " + n + " 個" : "沒有相同的" + unit);
+    let html = '<div class="cmp-pair">' + side(m.a, slotItem, "左") +
+      '<span class="cmp-vs">比較</span>' + side(m.b, it, "右") + '</div>';
+    if (m.notes.length) {
+      html += '<ul class="cmp-notes">' + m.notes.map(n => '<li>' + esc(n) + '</li>').join("") + '</ul>';
+    }
+    html += '<div class="cmp-diff">';
+
+    // 標籤
+    const t = m.tags;
+    html += '<section class="cmp-sec"><h3>標籤</h3>' + (t.comparable
+      ? '<div class="cmp-cols">' +
+        '<div class="cmp-col"><h4>只在左邊</h4>' + list(t.aOnly.map(x =>
+          '<li>' + esc(x.t) + (x.w !== 1 ? ' <b>×' + lbWeight(x.w) + '</b>' : "") + '</li>')) + '</div>' +
+        '<div class="cmp-col"><h4>只在右邊</h4>' + list(t.bOnly.map(x =>
+          '<li>' + esc(x.t) + (x.w !== 1 ? ' <b>×' + lbWeight(x.w) + '</b>' : "") + '</li>')) + '</div>' +
+        '<div class="cmp-col"><h4>權重不同</h4>' + list(t.changed.map(x =>
+          '<li>' + esc(x.t) + ' <b>' + lbWeight(x.wa) + ' → ' + lbWeight(x.wb) + '</b></li>')) + '</div></div>' +
+        '<p class="cmp-same">' + sameNote(t, "標籤", t.sameCount) + '</p>'
+      : notComparable) + '</section>';
+
+    // LoRA
+    const L = m.loras;
+    const loraLi = x => '<li>' + esc(x.display || x.name) + (x.strength != null ? ' <b>×' + lbWeight(x.strength) + '</b>' : "") + '</li>';
+    const trig = x => x.triggers.length ? x.triggers.join("、") : "（沒有觸發詞）";
+    html += '<section class="cmp-sec"><h3>LoRA</h3>' + (L.comparable
+      ? '<div class="cmp-cols">' +
+        '<div class="cmp-col"><h4>只在左邊</h4>' + list(L.aOnly.map(loraLi)) + '</div>' +
+        '<div class="cmp-col"><h4>只在右邊</h4>' + list(L.bOnly.map(loraLi)) + '</div>' +
+        '<div class="cmp-col"><h4>權重或觸發詞不同</h4>' + list(L.changed.map(x => {
+          const w = x.a.strength != null && x.b.strength != null && lbWeight(x.a.strength) !== lbWeight(x.b.strength);
+          const tr = trig(x.a) !== trig(x.b);
+          return '<li>' + esc(x.display || x.name) +
+            (w ? ' <b>×' + lbWeight(x.a.strength) + ' → ×' + lbWeight(x.b.strength) + '</b>' : "") +
+            (tr ? '<br><span class="lbd-sub">觸發詞：' + esc(trig(x.a)) + ' → ' + esc(trig(x.b)) + '</span>' : "") +
+            (!w && !tr ? ' <span class="lbd-sub">（自動帶入觸發詞的開關不同）</span>' : "") + '</li>';
+        })) + '</div></div>' +
+        '<p class="cmp-same">' + sameNote(L, "LoRA", L.sameCount) + '</p>'
+      : notComparable) + '</section>';
+
+    // 生成設定
+    const cell = (v, title, same) => '<td' + (same ? "" : ' class="is-diff"') + (title ? ' title="' + esc(title) + '"' : "") + '>' +
+      (v == null ? '<span class="is-empty">—</span>' : esc(v)) + '</td>';
+    html += '<section class="cmp-sec"><h3>生成設定</h3><table class="cmp-table">' +
+      '<thead><tr><th>項目</th><th>左</th><th>右</th></tr></thead><tbody>' +
+      m.settings.map(s => '<tr><th>' + esc(s.label) + '</th>' + cell(s.a, s.aTitle, s.same) + cell(s.b, s.bTitle, s.same) + '</tr>').join("") +
+      '</tbody></table></section>';
+
+    // 補充描述／負面提示詞
+    const pairSec = (title, x) => '<section class="cmp-sec"><h3>' + title + '</h3>' + (!x.comparable
+      ? notComparable
+      : x.same ? '<p class="cmp-same">兩張一樣</p>'
+      : '<table class="cmp-table"><thead><tr><th>左</th><th>右</th></tr></thead><tbody><tr>' +
+        '<td class="is-diff">' + (x.a.trim() ? esc(x.a) : '<span class="is-empty">（空白）</span>') + '</td>' +
+        '<td class="is-diff">' + (x.b.trim() ? esc(x.b) : '<span class="is-empty">（空白）</span>') + '</td>' +
+        '</tr></tbody></table>') +
+      '</section>';
+    html += pairSec("補充描述", m.extra) + pairSec("負面提示詞", m.neg);
+    html += '</div>';
+    body.innerHTML = html;
+    body.scrollTop = 0;
+    closeLbMenus();
+    openDialog($("compareView"), closeCompare, $("cmpClose"));
+  }
+  function closeCompare() { closeDialog($("compareView")); }
 
   async function reverseLightboxImage() {
     if (RV.running) { toast("正在分析圖片，請完成後再試。", "warn"); return; }
@@ -6081,6 +6320,8 @@
       <p>左下角「補充描述」可以直接打中文，例如「櫻花 夜晚 回頭」。翻不掉的中文會用橘色標出來，點一下會幫你搜尋對應標籤。</p>
       <h3>鍵盤</h3>
       <p><kbd>Ctrl</kbd>+<kbd>Enter</kbd> 生成　<kbd>Esc</kbd> 關閉視窗（生成中連按兩次＝取消）　<kbd>/</kbd> 搜尋標籤　<kbd>←</kbd><kbd>→</kbd> 換圖　<kbd>?</kbd> 這份說明</p>
+      <h3>放大看圖時</h3>
+      <p><b>這張的設定</b>看得到這張圖當時用的模型、LoRA、標籤與參數，也可以把兩張圖<b>加入比較</b>、並列看差異；這些都只是查看，不會改到你目前的提示詞。想沿用這張圖，用 <b>用同種子</b>、<b>還原</b>，或打開 <b>延伸變化</b>。</p>
       <h3>常見問題</h3>
       <p><b>按生成沒反應？</b>看右上角狀態列：黃燈就是 ComfyUI 沒開，點一下會自動幫你啟動。</p>
       <p><b>顯卡記憶體不夠？</b>把尺寸改小、張數改 1，或把步數降到 20。</p>
@@ -7036,6 +7277,25 @@
     $("lbCompose").onclick = () => cpOpen(S.lbList[S.lbIndex]);
     if ($("lbSwap")) $("lbSwap").onclick = () => swOpen(S.lbList[S.lbIndex]);
     $("lbReverse").onclick = reverseLightboxImage;
+    // 燈箱：這張的設定／加入比較／動作列選單
+    $("lbDetailBtn").onclick = () => lbSetDetail($("lbDetail").hidden);
+    $("lbDetailClose").onclick = () => lbSetDetail(false);
+    $("lbDetailBody").onclick = onLbDetailClick;
+    $("lbCmpChip").onclick = onLbCmpChip;
+    $("cmpClose").onclick = closeCompare;
+    document.querySelectorAll(".lb-menu").forEach(menu => {
+      // 點哪個選單的按鈕就先收掉另一個：在 click 當下處理，不等 <details> 的 toggle 事件（它是非同步派發的）
+      const sum = menu.querySelector(":scope > summary");
+      if (sum) sum.addEventListener("click", () => closeLbMenus(menu));
+      // 選單裡的按鈕被點了就收起選單（只點到選單的留白不收）
+      const pop = menu.querySelector(".lb-menu-pop");
+      if (pop) pop.addEventListener("click", e => {
+        if (e.target instanceof Element && e.target.closest("button, a")) closeLbMenus();
+      });
+    });
+    document.addEventListener("click", e => {
+      if (!(e.target instanceof Element) || !e.target.closest(".lb-menu")) closeLbMenus();
+    });
 
     // 視窗
     $("modalClose").onclick = closeModal;
@@ -7097,6 +7357,7 @@
       const typing = tag === "input" || tag === "textarea" || tag === "select";
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); if (!topDialog()) generate(); return; }
       if (e.key === "Escape") {
+        if (closeLbMenus()) return;   // 燈箱的選單開著時，Esc 先收選單，不關燈箱
         const td = topDialog();
         if (td) { td.close(); return; }   // 最上層的視窗先關（刪除確認會浮在燈箱上）
         if (S.running) {

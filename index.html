@@ -288,23 +288,58 @@
   <div class="lb-top">
     <span id="lbCount" class="lb-count"></span>
     <span id="lbMeta" class="meta"></span>
+    <!-- 動作列分層：主操作直接看得到；「延伸變化」收以這張圖為起點的做法；
+         「更多」收小眾與有風險的操作。按鈕 id 不變（測試與事件都靠 id 綁定）。 -->
     <div class="lb-actions">
-      <button id="lbDownload" class="btn btn-ghost btn-sm" type="button">下載</button>
+      <button id="lbDetailBtn" class="btn btn-ghost btn-sm" type="button" aria-expanded="false" aria-controls="lbDetail" title="看這張圖當時用的模型、LoRA、標籤與參數。只是查看，不會改到你目前的提示詞。">這張的設定</button>
+      <button id="lbCmpChip" class="btn btn-soft btn-sm lb-cmp-chip" type="button" hidden></button>
       <button id="lbSeed" class="btn btn-ghost btn-sm" type="button">用同種子</button>
-      <button id="lbPrompt" class="btn btn-ghost btn-sm" type="button">套用正向提示詞</button>
       <button id="lbRestore" class="btn btn-ghost btn-sm" type="button">還原已保存的提示詞狀態</button>
-      <button id="lbApply" class="btn btn-ghost btn-sm" type="button">分類替換</button>
-      <button id="lbSwap" class="btn btn-ghost btn-sm" type="button">智慧換角</button>
-      <button id="lbCompose" class="btn btn-ghost btn-sm" type="button" title="從這張歷史圖片挑素材，逐次加入目前提示詞。只會新增，不會移除你已選的標籤。">加入素材…</button>
-      <button id="lbRemove" class="btn btn-ghost btn-sm" type="button" title="只從歷史隐藏，不刪圖片，也不動收藏與標記">移出歷史</button>
-      <button id="lbDel" class="btn btn-ghost btn-sm danger" type="button">刪除</button>
+      <button id="lbDownload" class="btn btn-ghost btn-sm" type="button">下載</button>
+      <details class="lb-menu" id="lbMenuExtend">
+        <summary class="btn btn-ghost btn-sm" title="以這張歷史圖片為起點變化">延伸變化 ▾</summary>
+        <div class="lb-menu-pop" role="group" aria-label="延伸變化">
+          <button id="lbPrompt" class="btn btn-ghost btn-sm" type="button">套用正向提示詞</button>
+          <button id="lbApply" class="btn btn-ghost btn-sm" type="button">分類替換</button>
+          <button id="lbSwap" class="btn btn-ghost btn-sm" type="button">智慧換角</button>
+          <button id="lbCompose" class="btn btn-ghost btn-sm" type="button" title="從這張歷史圖片挑素材，逐次加入目前提示詞。只會新增，不會移除你已選的標籤。">加入素材…</button>
+        </div>
+      </details>
+      <details class="lb-menu" id="lbMenuMore">
+        <summary class="btn btn-ghost btn-sm" title="其他操作">更多 ▾</summary>
+        <div class="lb-menu-pop" role="group" aria-label="更多操作">
+          <button id="lbReverse" class="btn btn-ghost btn-sm" type="button" title="直接用這張圖反推標籤（WD14，選用功能）">用這張圖反推標籤</button>
+          <button id="lbRemove" class="btn btn-ghost btn-sm" type="button" title="只從歷史隱藏，不刪圖片，也不動收藏與標記">移出歷史</button>
+          <button id="lbDel" class="btn btn-ghost btn-sm danger" type="button">刪除</button>
+        </div>
+      </details>
       <button id="lbClose" class="btn btn-ghost btn-icon" type="button" aria-label="關閉">✕</button>
     </div>
   </div>
+
+  <!-- 這張的設定：唯讀側欄（模型／LoRA／標籤／參數），由 app.js 依 HistoryDetailCore 的模型排版 -->
+  <aside id="lbDetail" class="lb-detail" aria-label="這張的設定" hidden>
+    <div class="lb-detail-head">
+      <h2>這張的設定</h2>
+      <button id="lbDetailClose" class="btn btn-ghost btn-icon" type="button" aria-label="收合設定面板">✕</button>
+    </div>
+    <div id="lbDetailBody" class="lb-detail-body"></div>
+  </aside>
+
   <button id="lbPrev" class="lb-nav lb-prev" type="button" aria-label="上一張">‹</button>
   <img id="lbImg" alt="">
   <button id="lbNext" class="lb-nav lb-next" type="button" aria-label="下一張">›</button>
-  <button id="lbReverse" class="btn btn-ghost btn-sm lb-reverse" type="button" title="直接用這張圖反推標籤">用這張圖反推標籤</button>
+</div>
+
+<!-- ── 比較兩張圖的設定（唯讀，浮在燈箱上層；Esc 先關它） ── -->
+<div id="compareView" class="compare" role="dialog" aria-modal="true" aria-label="比較兩張圖的設定" tabindex="-1" hidden>
+  <div class="cmp-card">
+    <div class="cmp-head">
+      <h2>比較兩張圖</h2>
+      <button id="cmpClose" class="btn btn-ghost btn-sm" type="button">關閉</button>
+    </div>
+    <div id="cmpBody" class="cmp-body"></div>
+  </div>
 </div>
 
 <!-- ── 圖片反推（WD14 EVA02） ────────────────────────── -->
@@ -482,7 +517,7 @@
      dict → prompt_core 必須早於 tags（tags.js 載入時就用 Dict.esc 與 PromptComposer）；
      tags 在 tag_categories／tag_semantics 之前載入，靠防衝檢查在函式內延後讀取；
      smart_swap_core 需要 tag_semantics + tag_categories；
-     lora_core / civitai_core / category_apply_core / conflict_action_core / conflict_notice 是自足的純模組，只需早於 app；
+     lora_core / civitai_core / category_apply_core / conflict_action_core / conflict_notice / history_detail_core 是自足的純模組，只需早於 app；
      app.js 最後載入，消費以上全部。 -->
 <script src="/dict.js"></script>
 <script src="/prompt_core.js"></script>
@@ -496,6 +531,7 @@
 <script src="/smart_swap_core.js"></script>
 <script src="/conflict_action_core.js"></script>
 <script src="/conflict_notice.js"></script>
+<script src="/history_detail_core.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

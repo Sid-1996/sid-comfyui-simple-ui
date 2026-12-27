@@ -1685,11 +1685,173 @@ button.sort-mode.manual:hover { background: rgba(139, 124, 255, .24); color: #ff
 .lb-nav:hover { background: var(--accent-solid); border-color: var(--accent-solid); }
 .lb-prev { left: 22px; }
 .lb-next { right: 22px; }
-.lb-reverse {
-  position: absolute;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
+/* 動作列分層：主操作直接看得到，其餘收進兩個 <details> 選單。
+   hover 只變色、不改尺寸；選單往右下展開，浮在大圖上方。 */
+/* height: max-content：動作列是 flex 容器，預設會把 <details> 拉到整列高（關閉鈕 38px），
+   選單就會離按鈕多 8px；鎖成內容高，選單才會貼著按鈕下方 6px 展開 */
+.lb-menu { position: relative; height: max-content; }
+.lb-menu > summary {
+  /* 改成區塊級 flex：<details> 的高度才會剛好等於按鈕，選單才會貼著按鈕下方展開，
+     不會多出一行行內版面的空隙 */
+  display: flex; list-style: none; cursor: pointer; user-select: none;
+}
+.lb-menu > summary::-webkit-details-marker { display: none; }
+.lb-menu[open] > summary { background: var(--surface-3); border-color: var(--border-2); color: var(--text); }
+.lb-menu-pop {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 2;
+  display: flex; flex-direction: column; gap: 4px;
+  min-width: max-content; padding: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-2);
+}
+.lb-menu-pop > .btn { justify-content: flex-start; width: 100%; text-align: left; }
+/* 比較捷徑：加入比較後才出現，一鍵就能和目前這張比 */
+.lb-cmp-chip { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+
+/* 這張的設定：燈箱右側的唯讀側欄，內部捲動；開啟時大圖往左讓位 */
+.lb-detail {
+  position: absolute; top: 64px; right: 20px; bottom: 20px;
+  width: min(400px, 32vw);
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  animation: lb-detail-in .16s ease both;
+}
+@keyframes lb-detail-in { from { opacity: 0; transform: translateX(8px); } }
+/* 面板開著時，大圖往左讓出面板寬度的一半（置中容器裡加右邊界就會往左移），右側換圖鈕也跟著讓位 */
+.lightbox.lb-detail-on > img { max-width: calc(86vw - 440px); margin-right: min(400px, 32vw); }
+.lightbox.lb-detail-on .lb-next { right: calc(min(400px, 32vw) + 28px); }
+.lb-detail-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 10px 6px 16px;
+}
+.lb-detail-head h2 { margin: 0; font-size: 14px; font-weight: 700; }
+.lb-detail-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 0 16px 16px;
+  font-size: var(--fs-md); line-height: 1.6;
+}
+.lb-detail-body h3 {
+  display: flex; align-items: baseline; gap: 6px;
+  margin: 14px 0 6px; font-size: var(--fs-md); font-weight: 700; color: var(--text);
+}
+.lb-detail-body h3:first-child { margin-top: 0; }
+.lbd-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; margin: 0; }
+.lbd-kv dt { color: var(--muted); white-space: nowrap; }
+.lbd-kv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.lbd-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.lbd-chip {
+  display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--border-2); border-radius: 999px;
+  background: var(--surface-2); color: var(--text);
+  font-size: var(--fs-sm); overflow-wrap: anywhere;
+}
+.lbd-chip b { color: var(--accent-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.lbd-lora {
+  margin: 0 0 6px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface-2); overflow-wrap: anywhere;
+}
+.lbd-lora-w { color: var(--accent-2); font-variant-numeric: tabular-nums; }
+.lbd-sub { color: var(--muted); font-size: var(--fs-sm); }
+.lbd-text {
+  margin: 0; padding: 8px 10px;
+  border-radius: var(--r-sm); background: var(--surface-2);
+  color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.lbd-prompt { margin-top: 14px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
+.lbd-prompt > summary { cursor: pointer; padding: 8px 10px; color: var(--text-2); }
+.lbd-prompt pre {
+  max-height: 220px; overflow: auto; margin: 0; padding: 0 10px 10px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--text); font: inherit; font-size: var(--fs-sm);
+}
+.lbd-prompt .btn { margin: 0 10px 10px; }
+.lbd-warn {
+  margin: 12px 0 0; padding: 8px 10px;
+  border: 1px solid var(--warn); border-radius: var(--r-sm);
+  background: rgba(251, 191, 36, .10); color: var(--text);
+  font-size: var(--fs-sm); overflow-wrap: anywhere;
+}
+.lbd-warn b { color: var(--warn); }
+.lbd-cmp { width: 100%; margin-top: 4px; }
+@media (max-width: 1280px) {
+  .lb-detail { width: min(400px, 44vw); }
+  .lightbox.lb-detail-on > img { max-width: calc(50vw - 60px); margin-right: min(400px, 44vw); }
+  .lightbox.lb-detail-on .lb-next { right: calc(min(400px, 44vw) + 28px); }
+}
+
+/* 比較兩張圖的設定：唯讀視窗，浮在燈箱上層（同一 z-index，但排在燈箱之後） */
+.compare {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(6, 6, 10, .94);
+  backdrop-filter: blur(10px);
+  display: grid; place-items: center;
+  animation: fade .18s ease both;
+}
+.compare:focus { outline: none; }
+.cmp-card {
+  width: min(1180px, 94vw); max-height: 92vh;
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+.cmp-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.cmp-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+.cmp-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 14px 16px 16px;
+  font-size: var(--fs-md); line-height: 1.6;
+}
+.cmp-pair { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; align-items: center; }
+.cmp-side { margin: 0; min-width: 0; text-align: center; }
+.cmp-side img {
+  display: block; max-width: 100%; max-height: 32vh; margin: 0 auto;
+  border-radius: var(--r-md); background: var(--surface-2);
+}
+.cmp-side figcaption {
+  margin-top: 6px; color: var(--text-2); font-size: var(--fs-sm);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cmp-side b { color: var(--accent-2); }
+.cmp-vs { color: var(--muted); font-weight: 700; }
+.cmp-notes { display: grid; gap: 2px; margin: 10px 0 0; padding: 0; list-style: none; color: var(--warn); font-size: var(--fs-sm); }
+.cmp-diff { display: grid; gap: 10px; margin-top: 12px; }
+.cmp-sec { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.cmp-sec h3 { margin: 0 0 6px; font-size: var(--fs-md); color: var(--text); }
+.cmp-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.cmp-col { min-width: 0; }
+.cmp-col h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); }
+.cmp-col:nth-child(1) h4 { color: var(--err); }
+.cmp-col:nth-child(2) h4 { color: var(--ok); }
+.cmp-col:nth-child(3) h4 { color: var(--accent-2); }
+.cmp-col ul { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.cmp-col li { overflow-wrap: anywhere; }
+.cmp-col li b { color: var(--accent-2); font-variant-numeric: tabular-nums; }
+.cmp-same { margin: 6px 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.cmp-table { width: 100%; border-collapse: collapse; }
+.cmp-table th, .cmp-table td { padding: 4px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.cmp-table tr:last-child td { border-bottom: 0; }
+.cmp-table th { color: var(--muted); font-weight: 600; font-size: var(--fs-sm); }
+.cmp-table td.is-diff { color: var(--warn); }
+.cmp-table td.is-diff::before { content: "≠ "; }
+.cmp-table td.is-empty { color: var(--muted); }
+@media (max-width: 900px) {
+  .cmp-pair { grid-template-columns: 1fr; }
+  .cmp-vs { text-align: center; }
+  .cmp-cols { grid-template-columns: 1fr; }
 }
 
 /* ── 12. Modal ───────────────────────────────────────────── */

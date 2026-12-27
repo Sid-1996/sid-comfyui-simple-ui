@@ -59,7 +59,7 @@ LS_KEYS_HINT = [
 CORE_FILES = [
     "index.html", "app.css", "app.js", "tags.js", "dict.js", "prompt_core.js",
     "tag_categories.js", "tag_semantics.js", "lora_migration.js", "lora_core.js", "civitai_core.js", "category_apply_core.js",
-    "smart_swap_core.js", "conflict_action_core.js", "conflict_notice.js",
+    "smart_swap_core.js", "conflict_action_core.js", "conflict_notice.js", "history_detail_core.js",
     "server.py", "history_db.py", "comfy_lora_paths.py",
     "r18.json",
 ]

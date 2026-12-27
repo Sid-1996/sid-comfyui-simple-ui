@@ -246,6 +246,7 @@ python devtools/doctor.py --no-network   # 不對外連線，只做本機檔案�
 | `category_apply_core.js` | 分類套用純資料層：標籤分類、候選建立、套用規劃、補充描述合併。暴露 `window.CategoryApplyCore` |
 | `conflict_action_core.js` | 生成前衝突處理的純邏輯（指紋、可做動作、移除計算、LoRA 觸發詞本次不帶入、復原堆疊）。暴露 `window.ConflictActionCore` |
 | `conflict_notice.js` | 生成前衝突提示卡的呈現層（輸出 HTML 字串）。暴露 `window.ConflictNotice` |
+| `history_detail_core.js` | 歷史圖片「這張的設定」與「兩張比較」的純資料層（設定模型、標籤／LoRA／參數差異）。暴露 `window.HistoryDetailCore` |
 | `server.py` | 標準庫 HTTP 伺服器：靜態檔、`/comfy/*` 反向代理、`/ws` 隧道、全部 `/api/*` 路由 |
 | `history_db.py` | SQLite 歷史資料庫（索引與 metadata 的唯一真相；圖片本體留在檔案系統） |
 | `comfy_lora_paths.py` | Windows 唯讀重建 ComfyUI 的 LoRA 搜尋路徑（不下載、不碰 GPU） |
@@ -260,7 +261,7 @@ python devtools/doctor.py --no-network   # 不對外連線，只做本機檔案�
 JavaScript 載入順序（改動前先看相依關係）：
 
 ```
-dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → lora_core.js → civitai_core.js → category_apply_core.js → tag_semantics.js → smart_swap_core.js → conflict_action_core.js → conflict_notice.js → app.js
+dict.js → prompt_core.js → tags.js → tag_categories.js → lora_migration.js → lora_core.js → civitai_core.js → category_apply_core.js → tag_semantics.js → smart_swap_core.js → conflict_action_core.js → conflict_notice.js → history_detail_core.js → app.js
 ```
 
 其他目錄：
@@ -348,6 +349,7 @@ node --check category_apply_core.js
 node --check smart_swap_core.js
 node --check conflict_action_core.js
 node --check conflict_notice.js
+node --check history_detail_core.js
 python -m py_compile server.py history_db.py comfy_lora_paths.py
 ```
 
