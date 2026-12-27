@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>簡易生圖</title>
 <link rel="icon" href="/assets/mascot-idle.webp">
+<script>
+  // 低效能裝置（核心數 1～4）先標記，讓 CSS 只關閉裝飾（背景漂移、毛玻璃），不影響任何功能與對比。
+  // 下限 1 排除回報 0 的環境；部分隱私瀏覽器固定回報 2 時會一併關掉裝飾，屬可接受的保守誤判。
+  (function () {
+    var n = navigator.hardwareConcurrency;
+    if (typeof n === "number" && n >= 1 && n <= 4) document.documentElement.dataset.perf = "lite";
+  })();
+</script>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -69,11 +77,11 @@
 
       <!-- 分類導航：單排橫向，空間不足可捲動 -->
       <div class="cats-wrap">
-        <button id="catsPrev" class="cats-arrow" type="button" aria-label="前一類分類" tabindex="-1">
+        <button id="catsPrev" class="cats-arrow" type="button" aria-label="前一類分類">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
         </button>
         <div id="cats" class="cats" role="tablist" aria-label="標籤分類"></div>
-        <button id="catsNext" class="cats-arrow" type="button" aria-label="後一分類" tabindex="-1">
+        <button id="catsNext" class="cats-arrow" type="button" aria-label="後一分類">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
         </button>
       </div>
@@ -131,7 +139,7 @@
         <div id="stageEmpty" class="stage-empty">
           <img class="empty-art" src="/assets/stage-empty.webp" alt="" onerror="this.style.visibility='hidden'">
           <h2>先點左邊的標籤</h2>
-          <p>像點菜一樣，點 3～6 個就會有畫面了。<br>不知道要點什麼就按下面的按鈕。</p>
+          <p>像點菜一樣，點 3～6 個就會有畫面了。<br>不知道要點什麼就按下面的按鈕；選好後按右下角「生成」（Ctrl+Enter）。</p>
           <div class="empty-actions">
             <button id="btnEmptyRandom" class="btn btn-ghost" type="button">隨機配一組</button>
           </div>
@@ -271,9 +279,10 @@
     </button>
     <button id="btnPreview" class="btn btn-ghost" type="button">完整提示詞</button>
     <button id="btnClear" class="btn btn-ghost" type="button">清除</button>
-    <button id="go" class="btn btn-primary" type="button">
+    <button id="go" class="btn btn-primary" type="button" title="生成（Ctrl+Enter）">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg>
       <span id="goText">生成</span>
+      <kbd class="go-kbd" aria-hidden="true">Ctrl+Enter</kbd>
     </button>
   </footer>
 </div>

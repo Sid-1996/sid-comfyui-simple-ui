@@ -282,6 +282,14 @@
   const els = {};
   let scrollSeed = 0;
   let syncCatArrows = () => {};   // init() 後接上分類導航的左右鍵狀態
+
+  // 標籤不多時的提示框：若加上它會讓標籤區需要捲動，就收起來（短視窗不被切一半、不蓋到標籤）
+  function fitTagsHint() {
+    const box = els.tags, h = box && box.querySelector(".tags-hint");
+    if (!h) return;
+    h.hidden = false;
+    if (box.scrollHeight > box.clientHeight + 1) h.hidden = true;
+  }
   let openPill = -1;              // 底列目前展開權重調解的標籤（同一時間只展開一個）
 
   // 標籤比對用的正規化：底線與空格互通、大小寫不拘、空白收斂
@@ -534,7 +542,10 @@
           </button>`;
         }).join("")}</div>
       </section>`
-    ).join("");
+    ).join("") + (!k && !personal && view.length <= 8
+      ? `<div class="tags-hint">這一類只有 ${view.length} 個標籤。想看更多，按上面的其他分類，或直接在上方搜尋（中文也可以）。</div>`
+      : "");
+    fitTagsHint();
 
     els.tags.scrollTop = scrollSeed;
   }
@@ -876,8 +887,17 @@
       syncCatArrows = () => {
         const prev = $("catsPrev"), next = $("catsNext");
         if (!prev || !next || !els.cats) return;
-        prev.disabled = els.cats.scrollLeft <= 2;
-        next.disabled = els.cats.scrollLeft + els.cats.clientWidth >= els.cats.scrollWidth - 2;
+        const max = els.cats.scrollWidth - els.cats.clientWidth;
+        const canPrev = els.cats.scrollLeft > 2;
+        const canNext = max > 1 && els.cats.scrollLeft < max - 2;
+        prev.disabled = !canPrev;
+        next.disabled = !canNext;
+        // 邊緣淡出提示：告訴使用人「旁邊還有分類」，不是只有看到的那幾類
+        const wrap = els.cats.parentElement;
+        if (wrap) {
+          wrap.classList.toggle("can-left", canPrev);
+          wrap.classList.toggle("can-right", canNext);
+        }
       };
       const navCats = dir => {
         if (!els.cats) return;
@@ -898,7 +918,7 @@
         e.preventDefault();
         els.cats.scrollLeft += d;
       }, { passive: false });
-      window.addEventListener("resize", syncCatArrows);
+      window.addEventListener("resize", () => { syncCatArrows(); fitTagsHint(); });
 
       // 18+ 開關仍由本檔建立（存取邏輯不變），但放進工具列與 EN／隨機成組
       const tools = $("libTools") || document.querySelector(".lib-top");
