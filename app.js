@@ -1309,9 +1309,10 @@
       return;
     }
     if (!list.length) {
+      // 一般模式的空狀態由視窗上方的引導區塊負責，這裡不再重複一行字（卡片格線會把短句擠成窄欄）
       box.innerHTML = searching
         ? `<p class="meta">找不到符合「${esc(S.histModalQuery)}」的圖片。換個關鍵字，或按「清除」回到全部紀錄。</p>`
-        : `<p class="meta">還沒有歷史圖片。</p>`;
+        : "";
       return;
     }
     const cards = list.map((it, i) =>
@@ -1644,6 +1645,12 @@
     const st = S.histStatus || {};
     const roots = S.histRoots.length ? S.histRoots : (st.roots || []);
     const pend = st.pending || {};
+    const total = st.counts ? st.counts.images || 0 : 0;
+    const pendN = pend.pending || 0, failN = pend.failed || 0;
+    // 完全沒有紀錄、也沒有待處理項目時：先給引導，維護與來源設定收進 details，
+    // 不讓一排按鈕與路徑輸入框擋在「還沒有圖片」前面；有資料時維持原本的完整版面。
+    const empty = total === 0 && !pendN && !failN && !S.histModalQuery;
+    const maintOpen = !empty || pendN > 0 || failN > 0;
     // 卡片交給 renderHistoryModalCards() 產生：生成完成後視窗開著也能立刻看到新圖
     const rootRows = roots.length ? roots.map(r =>
       `<div class="hist-root">
@@ -1655,32 +1662,43 @@
       </div>`).join("") : `<p class="meta">尚無來源資料夾候選。請在右欄設定輸出資料夾，或於下方新增。</p>`;
     S.histModalOpen = true;
     openModal("完整歷史庫", `
-      <p class="meta">目前 ${st.counts ? st.counts.images || 0 : 0} 筆索引；尚未正式保存 ${pend.pending || 0} 筆，失敗 ${pend.failed || 0} 筆。</p>
-      <div class="hist-tools">
-        <button type="button" class="btn btn-soft" id="histRescan">重新整理歷史</button>
-        <button type="button" class="btn btn-soft" id="histRetry">重試未保存紀錄</button>
-        <button type="button" class="btn btn-soft" id="histRefresh">更新狀態</button>
-      </div>
-      <h3>歷史圖片來源（需你確認）</h3>
-      <p class="meta">Simple UI 的輸出設定與啟動參數都只是候選；外部已運行的 ComfyUI 一律要你確認實際來源資料夾。</p>
-      ${S.histRootError ? `<p class="hist-note">讀取候選來源失敗：${esc(S.histRootError)}。仍可於下方手動新增。</p>` : ""}
-      <div class="hist-roots">${rootRows}</div>
-      <div class="hist-add-root">
-        <input id="histRootInput" type="text" placeholder="新增來源資料夾完整路徑" autocomplete="off" spellcheck="false">
-        <button type="button" class="btn btn-soft" id="histAddRoot">加入候選</button>
-      </div>
-      <h3>全部紀錄</h3>
+      <p class="meta">目前 ${total} 筆索引；尚未正式保存 ${pendN} 筆，失敗 ${failN} 筆。</p>
+      ${empty ? `<div class="hist-empty-state">
+        <p><b>歷史庫還是空的。</b>生成第一張圖之後，這裡會列出每次的圖片、提示詞與設定，可以還原設定、比較兩張圖，或回到當時的提示詞。</p>
+        <div class="hist-empty-actions">
+          <button type="button" class="btn btn-soft" id="histSetOutput">設定輸出資料夾</button>
+        </div>
+      </div>` : ""}
+      <details class="hist-maint"${maintOpen ? " open" : ""}>
+        <summary>維護與來源設定</summary>
+        <div class="hist-tools">
+          <button type="button" class="btn btn-soft" id="histRescan">重新整理歷史</button>
+          <button type="button" class="btn btn-soft" id="histRetry">重試未保存紀錄</button>
+          <button type="button" class="btn btn-soft" id="histRefresh">更新狀態</button>
+        </div>
+        <h3>歷史圖片來源（需你確認）</h3>
+        <p class="meta">Simple UI 的輸出設定與啟動參數都只是候選；外部已運行的 ComfyUI 一律要你確認實際來源資料夾。</p>
+        ${S.histRootError ? `<p class="hist-note">讀取候選來源失敗：${esc(S.histRootError)}。仍可於下方手動新增。</p>` : ""}
+        <div class="hist-roots">${rootRows}</div>
+        <div class="hist-add-root">
+          <input id="histRootInput" type="text" placeholder="新增來源資料夾完整路徑" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn btn-soft" id="histAddRoot">加入候選</button>
+        </div>
+      </details>
+      ${empty ? "" : `<h3>全部紀錄</h3>
       <div class="hist-search">
         <input id="histSearchInput" type="search" maxlength="${HISTORY_SEARCH_MAX}" placeholder="搜尋檔名或提示詞（含補充描述）" value="${esc(S.histModalQuery || "")}" autocomplete="off" spellcheck="false">
         <button type="button" class="btn btn-soft" id="histSearchBtn">搜尋</button>
         <button type="button" class="btn btn-soft" id="histSearchClear">清除</button>
-      </div>
+      </div>`}
       <p class="hist-search-status" id="histSearchStatus" role="status" aria-live="polite"></p>
       <div class="hist-cards"></div>
       <button type="button" class="btn btn-soft" id="histModalMore" hidden>載入更多</button>
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" data-close>關閉</button>
       </div>`);
+    const setOut = $("histSetOutput");
+    if (setOut) setOut.onclick = () => { closeModal(); $("btnSetOutput").click(); };
     $("histRescan").onclick = () => { closeModal(); rescanHistory(); };
     $("histRetry").onclick = () => { closeModal(); retryHistoryPending(); };
     $("histRefresh").onclick = async () => {
@@ -4659,8 +4677,12 @@
     const records = parsed.value.backups.filter(window.LoraMigration.validateRecord);
     if (!records.length) { box.hidden = true; box.replaceChildren(); return; }
     const canConfirm = !S.loraMigrationBlocked && S.loraMigrationResult && S.loraMigrationResult.ok;
+    const pendingN = records.filter(x => x.status === "pending").length;
     box.hidden = false;
-    box.innerHTML = `<div class="lora-backup-head">LoRA 遷移備份：${records.filter(x => x.status === "pending").length} 筆待確認</div>` +
+    // 明細收在 details 裡：平常只顯示一行摘要，避免待確認的舊備份長期佔住右欄高度
+    box.innerHTML = `<details class="lora-backup-details"><summary class="lora-backup-head">${pendingN
+      ? `LoRA 遷移備份：${pendingN} 筆待確認`
+      : `LoRA 遷移備份：${records.length} 筆紀錄（皆已處理）`}</summary>` +
       (S.loraMigrationBlocked && S.loraMigrationResult ? `<p>${esc(S.loraMigrationResult.message)} 目前不會覆寫原始資料；重新整理可重試遷移。</p>` : "") +
       records.map(x => {
         const words = x.payload.kind === "item" && x.payload.value.triggers;
@@ -4669,7 +4691,7 @@
         return `<div class="lora-backup-row"><span><b>${x.status === "pending" ? "待確認" : x.status === "confirmed" ? "已確認" : "已捨棄"}</b> · ${esc(x.itemName || "整份資料")} · ${esc(x.reason)}</span>` +
           (x.status === "pending" && canConfirm ? `<span class="lora-backup-actions">${canRestore ? `<button type="button" class="btn btn-ghost btn-sm" data-backup-restore="${esc(x.backupId)}">還原舊詞</button>` : ""}<button type="button" class="btn btn-soft btn-sm" data-backup-confirm="${esc(x.backupId)}">保留目前結果</button></span>` : "") +
           `</div>`;
-      }).join("");
+      }).join("") + `</details>`;
   }
 
   function confirmLoraBackup(backupId, restoreOldWords) {
@@ -4868,9 +4890,9 @@
       return `<div class="lora-row${miss ? " missing" : ""}" data-name="${esc(it.name)}">
         <div class="lora-row-top">
           <span class="lora-name" title="${esc(it.name)}">${esc(it.display)}</span>
+          <span class="lora-sub" title="${esc(it.name)}">${esc(loraSubLabel(it.name))}</span>
           <button type="button" class="lora-x" data-lora-act="remove" title="移除這個角色" aria-label="移除 ${esc(it.display)}">×</button>
         </div>
-        <span class="lora-sub" title="${esc(it.name)}">${esc(loraSubLabel(it.name))}</span>
         <div class="lora-row-ctl">
           <input type="range" min="${LORA_UI_MIN}" max="${LORA_UI_MAX}" step="0.05" value="${esc(it.strength)}" data-lora-act="strength" aria-label="${esc(it.display)} 權重">
           <input type="number" class="lora-num" min="${-LORA_LIMIT}" max="${LORA_LIMIT}" step="0.05" value="${esc(it.strength.toFixed(2))}" data-lora-act="strength-num" aria-label="${esc(it.display)} 權重數值">
@@ -5481,7 +5503,7 @@
         ${thumb}
         <div class="cv-card-head">
           <div class="cv-card-title"><b>${esc(item.name || "未命名模型")}</b>
-            ${item.nsfw ? `<span class="cv-nsfw">成熟內容</span>` : ""}</div>
+            ${item.nsfw ? `<span class="cv-badge-nsfw">成熟內容</span>` : ""}</div>
           <div class="cv-meta">${esc(item.creator || "未知作者")} · 下載 ${esc(stats.downloadCount || 0)} · 喜歡 ${esc(stats.thumbsUpCount || 0)}</div>
           ${best && best.reason ? `<div class="cv-meta">${esc(best.reason)}</div>` : ""}
         </div>
@@ -5521,7 +5543,9 @@
     const box = $("cvResults");
     if (!box) return;
     if (CV.state === "idle") {
-      box.innerHTML = `<p class="lora-empty">輸入關鍵字搜尋 Civitai 的公開 LoRA。結果會依目前 Checkpoint 的適配程度排序，但不會隱藏任何模型。</p>`;
+      const examples = ["anime", "watercolor", "lineart", "chibi", "photorealistic"];
+      box.innerHTML = `<p class="lora-empty">輸入關鍵字搜尋 Civitai 的公開 LoRA。結果會依目前 Checkpoint 的適配程度排序，但不會隱藏任何模型。</p>
+        <div class="cv-examples"><span class="cv-examples-label">不知道搜什麼？試試：</span>${examples.map(k => `<button type="button" class="cv-example" data-cv-example="${esc(k)}">${esc(k)}</button>`).join("")}</div>`;
       return;
     }
     if (CV.state === "loading" && !CV.items.length) {
@@ -5673,7 +5697,12 @@
     const box = $("loraPickList");
     if (!box) return;
     const foot = $("loraFootMeta");
-    if (foot) foot.textContent = `已加入 ${loraEnabled(S.loras).length} 個 · 本機 ${S.loraList.length} 個可用`;
+    if (foot) {
+      const joined = loraEnabled(S.loras).length;
+      foot.textContent = S.loraListState === "loading"
+        ? `已加入 ${joined} 個 · 本機清單讀取中…`
+        : `已加入 ${joined} 個 · 本機 ${S.loraList.length} 個可用`;
+    }
     if (S.loraListState === "loading") {
       box.innerHTML = `<p class="lora-empty">正在讀取本機 LoRA…</p>`;
       return;
@@ -6623,11 +6652,15 @@
     const counts = {};
     RV_CAT_ORDER.forEach(c => { counts[c] = all.filter(it => it.cat === c &&
       (!allow || allow.has(c))).length; });
+    // 這排是可切換的篩選按鈕（再點一次回到全部），不是分頁；只留一顆 tabindex=0，方向鍵移動。
+    const firstOk = RV_CAT_ORDER.find(c => !allow || allow.has(c)) || RV_CAT_ORDER[0];
+    const anyOn = RV_CAT_ORDER.includes(RV.cat);
     $("revCats").innerHTML = RV_CAT_ORDER.map(c => {
       const on = RV.cat === c;
       const dim = allow && !allow.has(c) ? " dim" : "";
+      const tabbable = on || (!anyOn && c === firstOk);
       return '<button type="button" class="rev-cat' + (on ? " on" : "") + dim +
-        '" data-cat="' + esc(c) + '" role="tab" aria-selected="' + on + '">' +
+        '" data-cat="' + esc(c) + '" aria-pressed="' + on + '" tabindex="' + (tabbable ? "0" : "-1") + '">' +
         esc(rvCatName(c)) + '<b>' + counts[c] + '</b></button>';
     }).join("");
     $("revCatWarn").hidden = RV.catsReady;
@@ -7021,6 +7054,15 @@
     };
     $("cvResults").addEventListener("click", e => {
       if (e.target && e.target.id === "cvRetry") { cvRunSearch(true); return; }
+      const ex = e.target && e.target.closest("[data-cv-example]");
+      if (ex) {
+        const kw = ex.dataset.cvExample || "";
+        CV.query = kw;
+        const inp = $("cvSearch");
+        if (inp) inp.value = kw;
+        cvRunSearch(true);
+        return;
+      }
       const dl = e.target && e.target.closest("[data-cv-download]");
       if (dl) { cvDownload(dl.dataset.cvDownload); return; }
       const pv = e.target && e.target.closest("[data-cv-preview]");
@@ -7117,6 +7159,28 @@
     $("revCats").onclick = e => {
       const b = e.target.closest(".rev-cat");
       if (b) rvPickCat(b.dataset.cat);
+    };
+    $("revCats").onkeydown = e => {
+      const b = e.target.closest(".rev-cat");
+      if (!b) return;
+      const list = Array.from($("revCats").querySelectorAll(".rev-cat"));
+      const i = list.indexOf(b);
+      if (i < 0) return;
+      let next = null;
+      if (e.key === "ArrowRight") next = list[(i + 1) % list.length];
+      else if (e.key === "ArrowLeft") next = list[(i - 1 + list.length) % list.length];
+      else if (e.key === "Home") next = list[0];
+      else if (e.key === "End") next = list[list.length - 1];
+      if (!next) return;
+      e.preventDefault();
+      if (next !== b) {
+        const cat = next.dataset.cat;
+        if (RV.cat !== cat) rvPickCat(cat);
+        else { rvRenderCats(); rvRenderModes(); rvRenderTags(); }
+        const cq = v => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/"/g, '\\"');
+        const again = $("revCats").querySelector('.rev-cat[data-cat="' + cq(cat) + '"]');
+        if (again) { try { again.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
+      }
     };
     $("revModes").onclick = e => {
       const b = e.target.closest(".rev-mode-btn");

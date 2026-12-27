@@ -408,7 +408,10 @@
       const initial = (virt || ICONS[c]) ? '' : catInitialSpan(c);
       const selN = selByCat[c] || 0;
       const badgeNote = catBadgeTitle(c);
-      return `<button type="button" class="cat${on ? " on" : ""}" data-c="${esc(c)}" role="tab" aria-selected="${on}" title="${esc(label)}${badgeNote ? "（" + esc(badgeNote) + "）" : ""}">
+      // 這排是「篩選按鈕」不是分頁：用 aria-pressed；整排只留一顆 tabindex=0（roving tabindex），
+      // 方向鍵在標籤間移動，Tab 鍵才不會被十幾顆分類卡住。
+      const tabbable = state.q ? c === state.cat : on;
+      return `<button type="button" class="cat${on ? " on" : ""}" data-c="${esc(c)}" aria-pressed="${on}" tabindex="${tabbable ? "0" : "-1"}" title="${esc(label)}${badgeNote ? "（" + esc(badgeNote) + "）" : ""}">
         ${icon}${initial}<span>${esc(label)}</span><b>${advanced ? "全部 " : "可選 "}${availableCount(c)}${selN ? " · 已選 " + selN : ""}</b></button>`;
     };
     let html = primary.map(renderBtn).join("");
@@ -969,6 +972,35 @@
         renderTags();
         els.search.focus();
       };
+
+      // 分類列鍵盤導航：左右鍵／Home／End 在分類間移動並選取，焦點跟著走
+      els.cats.addEventListener("keydown", e => {
+        const b = e.target && e.target.closest ? e.target.closest(".cat[data-c]") : null;
+        if (!b) return;
+        const list = Array.from(els.cats.querySelectorAll(".cat[data-c]"));
+        const i = list.indexOf(b);
+        if (i < 0) return;
+        let next = null;
+        if (e.key === "ArrowRight") next = list[(i + 1) % list.length];
+        else if (e.key === "ArrowLeft") next = list[(i - 1 + list.length) % list.length];
+        else if (e.key === "Home") next = list[0];
+        else if (e.key === "End") next = list[list.length - 1];
+        if (!next || next === b) { if (next) e.preventDefault(); return; }
+        e.preventDefault();
+        const c = next.dataset.c;
+        state.cat = c;
+        state.q = "";
+        els.search.value = "";
+        scrollSeed = 0;
+        syncSearchState();
+        renderAll(false, "render");
+        const cq = v => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/"/g, '\\"');
+        const again = els.cats.querySelector('.cat[data-c="' + cq(c) + '"]');
+        if (again) {
+          try { again.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+          again.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      });
 
       els.cats.onclick = e => {
         const more = e.target.closest("[data-act='moreCats']");

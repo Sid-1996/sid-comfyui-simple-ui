@@ -80,7 +80,7 @@
         <button id="catsPrev" class="cats-arrow" type="button" aria-label="前一類分類">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
         </button>
-        <div id="cats" class="cats" role="tablist" aria-label="標籤分類"></div>
+        <div id="cats" class="cats" role="group" aria-label="標籤分類"></div>
         <button id="catsNext" class="cats-arrow" type="button" aria-label="後一分類">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
         </button>
@@ -191,7 +191,7 @@
           </div>
         </div>
 
-        <div class="field">
+        <div class="field field-inline">
           <div class="field-label">張數</div>
           <div id="counts" class="seg seg-count" role="group" aria-label="張數">
             <button type="button" data-n="1" class="on">1</button>
@@ -200,7 +200,7 @@
           </div>
         </div>
 
-        <div class="field">
+        <div class="field field-inline">
           <label class="field-label" for="ckpt">模型</label>
           <select id="ckpt"></select>
         </div>
@@ -383,7 +383,7 @@
         <div class="rev-right">
           <div id="revRating" class="rev-rating" hidden></div>
           <div id="revCatWarn" class="rev-cat-warn" hidden>分類資料沒有載入，先改用簡易顯示。重新整理頁面再試一次。</div>
-          <div id="revCats" class="rev-cats" role="tablist" aria-label="標籤分類"></div>
+          <div id="revCats" class="rev-cats" role="group" aria-label="標籤分類"></div>
           <div id="revModes" class="rev-modes" role="group" aria-label="快速提取">
             <button type="button" class="btn btn-ghost btn-sm rev-mode-btn on" data-mode="all">全部標籤</button>
             <button type="button" class="btn btn-ghost btn-sm rev-mode-btn" data-mode="character">只要角色</button>
@@ -449,7 +449,10 @@
         <button type="button" class="btn btn-ghost btn-sm" id="cvKeyCancel">取消</button>
       </div>
       <p id="cvKeyResult" class="cv-key-result" aria-live="polite" hidden></p>
-      <p class="cv-key-note meta">這是<b>你自己的</b> Civitai API Key。Full Access 金鑰可能有較高權限（包含消耗 Buzz 的操作），請自行管理與撤銷；DPAPI 加密無法抵禦同一 Windows 使用者權限下的惡意程式。Civitai 官方對第三方 App 建議使用 OAuth；本專案為了自架的低設定門檻改用個人 API Key。</p>
+      <details class="cv-key-help">
+        <summary>關於 API Key（權限與風險）</summary>
+        <p class="cv-key-note meta">這是<b>你自己的</b> Civitai API Key。Full Access 金鑰可能有較高權限（包含消耗 Buzz 的操作），請自行管理與撤銷；DPAPI 加密無法抵禦同一 Windows 使用者權限下的惡意程式。Civitai 官方對第三方 App 建議使用 OAuth；本專案為了自架的低設定門檻改用個人 API Key。</p>
+      </details>
       <div class="cv-search-row">
         <input id="cvSearch" type="search" placeholder="搜尋 Civitai 公開 LoRA" autocomplete="off" aria-label="搜尋 LoRA">
         <select id="cvSort" aria-label="排序">
