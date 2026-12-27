@@ -2,6 +2,10 @@
 
 開發者工具區，不影響正式應用（根目錄的檔案才是產品程式碼）。歷史報告索引見 [`reports/README.md`](reports/README.md)；技術規範見根目錄 [`AGENTS.md`](../AGENTS.md)。
 
+### 審查門禁（唯讀）
+
+`python devtools/review_gate.py` 是提交前的唯讀檢查：語法、CI 測試登記漂移、doctor 文件一致性、`<script>` 載入順序、`*_START/*_END` 切片標記、敏感資訊／使用者資料掃描與變更風險提示。不啟動服務、不修改檔案；判據見 [`docs/code-review-standard.md`](../docs/code-review-standard.md)，流程見 [`docs/code-review-process.md`](../docs/code-review-process.md)。
+
 ## 先讀這段：測試環境不等於正式環境
 
 舊文件寫「全部用 CDP 驅動本機 Chrome」、「每支腳本都用獨立臨時 Chrome profile」、「前置條件：正式 `server.py`（7860）與 ComfyUI（8188）都要開著」——**這三句都不是全部測試的通用事實**。

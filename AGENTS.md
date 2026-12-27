@@ -24,6 +24,8 @@ python devtools/doctor.py
 
 兩份文件的分工：**quickstart 負責「把它架起來」，本文件（AGENTS.md）負責「改得對」**。兩者都只描述現行程式碼的行為；文件與程式不一致時以程式碼為準。
 
+**審查與交付**：所有進入 `main` 的改動（含 AI Agent 產出）依 [`docs/code-review-standard.md`](docs/code-review-standard.md) 判定品質與紅線、依 [`docs/code-review-process.md`](docs/code-review-process.md) 執行流程；提交前先跑唯讀門禁 `python devtools/review_gate.py`（用法見 [`devtools/README.md`](devtools/README.md)）。
+
 ---
 
 ## 1. 專案定位與產品目標

@@ -59,6 +59,7 @@ jobs:
           node devtools/category_apply_ui_test.mjs
           node devtools/history_reuse_test.mjs
           node devtools/history_live_refresh_test.mjs
+          node devtools/history_lightbox_test.mjs
           node devtools/history_search_ui_test.mjs
           node devtools/history_pending_ui_test.mjs
           node devtools/tags_selection_api_test.mjs
