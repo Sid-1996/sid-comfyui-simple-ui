@@ -46,6 +46,7 @@ jobs:
         run: |
           node devtools/prompt_core_test.mjs
           node devtools/wd14_preview_test.mjs
+          node devtools/shot_reverse_test.mjs
           node devtools/prompt_integration_contract_test.mjs
           node devtools/tag_semantics_test.mjs
           node devtools/smart_swap_core_test.mjs
@@ -110,3 +111,25 @@ jobs:
       # 唯讀自我檢查：--no-network 不連任何服務；文件一致性不通過就讓 CI 失敗
       - name: Environment self-check (read-only)
         run: python devtools/doctor.py --no-network
+
+  windows-browser-e2e:
+    runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+      # cdp_lib.mjs 使用 Node 內建 WebSocket（Node 22+）；與其註解保持一致用 24。
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      # 每支都自起隨機 Port 的 server.py、暫存 SQLite／LOCALAPPDATA／輸出資料夾
+      # 與獨立 headless Chrome profile；無 GPU、不碰正式 7860/8188、不碰使用者資料。
+      - name: Isolated browser E2E (no GPU)
+        run: |
+          node devtools/history_search_e2e_test.mjs
+          node devtools/history_detail_e2e_test.mjs
+          node devtools/history_compose_e2e_test.mjs

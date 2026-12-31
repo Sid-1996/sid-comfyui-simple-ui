@@ -34,7 +34,7 @@ const injectFile = (cdp, b64, name, type) => cdp.eval((b64, name, type) => {
 async function waitTags(cdp, timeoutMs = 150000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
-    const n = await cdp.eval(() => document.querySelectorAll('#revGeneral .rev-tag').length);
+    const n = await cdp.eval(() => document.querySelectorAll('#revTags .rev-tag').length);
     if (n > 0) return n;
     const err = await cdp.eval(() => document.getElementById('revError').hidden
       ? '' : document.getElementById('revError').textContent);
@@ -126,22 +126,23 @@ async function runReverse(cdp) {
   check('F2', 'Rating 分級有顯示出來', !rating.hidden && rating.text.length > 0, rating);
 
   const t3 = await cdp.eval(() => {
-    const b = document.querySelector('#revGeneral .rev-tag');
+    const b = document.querySelector('#revTags .rev-tag');
     const before = b.classList.contains('on');
     b.click();
     const after = b.classList.contains('on');
     b.click();
     return { before: before, after: after, name: b.dataset.name, restored: b.classList.contains('on') };
   });
-  check('F3', '點標籤可取消/選取', t3.before === true && t3.after === false && t3.restored === true, t3);
+  // 現行設計：反推結果是候選清單，預設不勾選，必須由使用者明確點選才會進入暫存區
+  check('F3', '點標籤可選取/取消', t3.before === false && t3.after === true && t3.restored === false, t3);
 
   const t4 = await cdp.eval(() => {
-    document.querySelector('#revModal [data-none="general"]').click();
-    const off = document.querySelectorAll('#revGeneral .rev-tag.on').length;
+    document.getElementById('revSelNone').click();
+    const off = document.querySelectorAll('#revTags .rev-tag.on').length;
     const applyText = document.getElementById('revApply').textContent;
-    document.querySelector('#revModal [data-all="general"]').click();
-    const on = document.querySelectorAll('#revGeneral .rev-tag.on').length;
-    const total = document.querySelectorAll('#revGeneral .rev-tag').length;
+    document.getElementById('revSelAll').click();
+    const on = document.querySelectorAll('#revTags .rev-tag.on').length;
+    const total = document.querySelectorAll('#revTags .rev-tag').length;
     return { off: off, on: on, total: total, applyTextAfterNone: applyText };
   });
   check('F4', '全選/全取消可用', t4.off === 0 && t4.on === t4.total && t4.total > 0, t4);
@@ -170,7 +171,7 @@ async function runReverse(cdp) {
   await cdp.eval(() => { document.getElementById('btnReverse').click(); });
   await sleep(300);
   await runReverse(cdp);
-  await cdp.eval(() => { document.getElementById('revApply').click(); });
+  await cdp.eval(() => { document.getElementById('revSelAll').click(); document.getElementById('revApply').click(); });
   await sleep(800);
   const selAgain = await selTags(cdp);
   const posAgain = await posVal(cdp);

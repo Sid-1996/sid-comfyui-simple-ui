@@ -364,7 +364,7 @@ python -m py_compile devtools/doctor.py
 - 不修改模型、Workflow、輸出圖片或個人資料。
 - 不讀取、移動、刪除或版本控制兩個本機 A/B 原始資料目錄（`lora-ab-20261126/`、`amora-lora-ab-20261126/`）。
 - 不把私人開發工具、捷徑、個人維護流程、硬體數據或私人路徑寫入公開文件。
-- 不承諾尚未實作的功能（例如自動更新、遠端 ComfyUI、內建 WD14 安裝、Civitai 模型下載、OAuth 登入）。
+- 不承諾尚未實作的功能（例如自動更新、遠端 ComfyUI、內建 WD14 安裝、Civitai OAuth 登入、獨立 Download Worker）。探索中心的 LoRA「下載並安裝」已實作，見 §10.2。
 
 ---
 

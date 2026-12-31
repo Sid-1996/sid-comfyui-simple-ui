@@ -30,6 +30,19 @@ const LINEART = "style/Lineart.safetensors";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (cond, msg) => { if (!cond) throw new Error(msg); };
 const js = v => JSON.stringify(v);
+const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+
+// 歷史寫入 API 需要同源守衛（X-SimpleUI + Origin）；用小寫隔離 server 的 SQLite 真相。
+async function histPost(p, body) {
+  const r = await fetch(UI + p, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-SimpleUI": "1", "Origin": UI },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  check(r.ok && j.ok, "histPost " + p + " 失敗：" + JSON.stringify(j));
+  return j;
+}
 let passed = 0;
 function ok(name) { passed++; console.log("  PASS " + name); }
 
@@ -145,6 +158,12 @@ try {
   await cdp.send("Runtime.enable");
   await cdp.send("Page.enable");
   await cdp.send("Log.enable");
+  // 破壞性清空 LoRA 會觸發原生 confirm；CDP 必須明確回應，否則 Runtime.evaluate 會永久阻塞。
+  const dialogs = [];
+  cdp.on("Page.javascriptDialogOpening", async p => {
+    dialogs.push(p.message || "");
+    await cdp.send("Page.handleJavaScriptDialog", { accept: true });
+  });
 
   // 用 CDP 攔截 /api/loras，模擬正常空清單、HTML、invalid JSON、離線與其他錯誤。
   // 只影響這個隔離分頁的請求，不改后端的任何回應格式。
@@ -609,17 +628,31 @@ try {
   ok("歷史完整還原確認：觸發詞、autoTrigger=false、名稱與權重都恢復");
 
   // 18) 第二輪審查回歸：loras: [] 要清空；沒有 loras 欄位不可清空
-  const synthetic = [
-    { url: "/comfy/view?filename=review-empty.png&subfolder=&type=output", filename: "review-empty.png",
-      seed: 1, w: 1024, h: 1024, sel: [], extra: "from empty lora record", neg: "",
-      prompt: "from empty lora record", loras: [], at: Date.now() - 2000 },
-    { url: "/comfy/view?filename=review-old.png&subfolder=&type=output", filename: "review-old.png",
-      seed: 2, w: 1024, h: 1024, sel: [], extra: "from old record", neg: "",
-      prompt: "from old record", at: Date.now() - 1000 }
-  ];
-  await cdp.eval(`localStorage.setItem('ui.gallery', ${js(JSON.stringify(synthetic))})`);
+  //     走現行 SQLite /api/history 真相：建立並確認輸出 root、寫入合成圖檔、以 ingest 入庫；
+  //     不再寫 localStorage.ui.gallery（該 key 現僅為相容快取，不再當歷史顯示來源）。
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "lora-ui-hist-"));
+  for (const f of ["review-empty.png", "review-old.png"])
+    fs.writeFileSync(path.join(outDir, f), PNG_1X1);
+  const addedRoot = await histPost("/api/history/roots", { path: outDir, source_type: "user_added" });
+  await histPost("/api/history/roots/confirm", { root_id: addedRoot.root.root_id });
+  const ingest = (generation_id, filename, text, at, withLoras) => histPost("/api/history/ingest", {
+    generation_id, at,
+    images: [{ filename, subfolder: "", type: "output" }],
+    prompt: text, extra: text, sel: [], seed: 1, w: 1024, h: 1024,
+    ...(withLoras ? { loras: [] } : {})
+  });
+  await ingest("review-old", "review-old.png", "from old record", Date.now() - 1000, false);
+  await ingest("review-empty", "review-empty.png", "from empty lora record", Date.now(), true);
+  await waitFor(async () => {
+    const h = await cdp.eval("fetch('/api/history?limit=5').then(r=>r.json())");
+    const items = (h.history && h.history.items) || [];
+    return items.length >= 2 && items[0].filename === "review-empty.png" &&
+      items[1].filename === "review-old.png";
+  }, "合成歷史入庫（SQLite）");
   await cdp.send("Page.reload", { ignoreCache: true });
-  await waitFor(() => cdp.eval("document.readyState === 'complete' && document.querySelectorAll('#histBar .thumb').length === 2"), "合成歷史載入");
+  await waitFor(() => cdp.eval(
+    "document.readyState === 'complete' && document.querySelectorAll('#histBar .thumb').length >= 2"
+  ), "合成歷史顯示（SQLite）");
   check(await cdp.eval("document.querySelector('#loraCount').textContent.trim() !== '0'"), "前置狀態沒有已選 LoRA");
 
   await cdp.eval("document.querySelector('#histBar .thumb[data-i=\"0\"]').click()");
@@ -627,6 +660,7 @@ try {
   await cdp.eval("document.querySelector('#lbRestore').click()");
   await cdp.eval("document.querySelector('#modalBody [data-reuse=\"confirm\"]').click()");
   await waitFor(() => cdp.eval("JSON.parse(localStorage.getItem('ui.loras')).items.length === 0"), "空 LoRA 清空");
+  check(dialogs.some(m => m.includes("清空目前的 LoRA 設定")), "清空 LoRA 前應有原生二次確認");
   const cleared = await cdp.eval(`(() => ({
     stored: JSON.parse(localStorage.getItem('ui.loras')).items.length,
     count: document.querySelector('#loraCount').textContent.trim(),
@@ -1048,7 +1082,7 @@ try {
   check(cvHelp.includes("跟你下載的檔案相同的版本") && cvHelp.includes("civitai.com/models/2898222?modelVersionId=3276795"),
         "缺少取得網址的簡單指引與範例");
   check(cvHelp.includes("不知道怎麼設定可以直接略過，不影響生圖"), "缺少選用功能說明");
-  check(cvHelp.includes("取消版本連結") && cvHelp.includes("不會刪除你自己的觸發詞"), "取消連結文案不清楚");
+  check(cvHelp.includes("取消版本連結") && cvHelp.includes("你自己的觸發詞都會保留"), "取消連結文案不清楚");
   ok("Civitai UX：一般使用者看得懂如何取得網址、知道可略過、取消連結不刪詞");
 
   const triggersBeforeUx = await cdp.eval("JSON.stringify(JSON.parse(localStorage.getItem('ui.loras')).items.find(x => x.name === " + js(MIKU) + ").personalTriggers)");
@@ -1108,7 +1142,7 @@ try {
   check(triggersAfterUnlink === triggersBeforeUx, "取消連結不可刪個人觸發詞");
   check(JSON.stringify(afterUnlink.authorSuggestions.local) === localBeforeUnlink, "取消連結不可清本機建議");
   const unlinkToast = await cdp.eval("[...document.querySelectorAll('#toasts .toast')].map(t => t.textContent).join(' | ')");
-  check(/你自己的觸發詞都還在/.test(unlinkToast), "取消連結要有明確回饋：" + unlinkToast);
+  check(/你自己的觸發詞.*都還在/.test(unlinkToast), "取消連結要有明確回饋：" + unlinkToast);
   ok("Civitai UX：取消版本連結不刪個人詞、不清本機建議，且有明確回饋");
 
   // ── 審查修正一：40 詞上限與 toast 數量一致 ─────────────────

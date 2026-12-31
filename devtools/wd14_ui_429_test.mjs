@@ -64,11 +64,16 @@ async function waitError(cdp, timeoutMs = 30000) {
       ['400', '沒有收到圖片，請重新選一次'],
       ['413', '圖片太大了（上限 8 MB），請換小一點的'],
       ['415', '只認 PNG、JPG、WebP 圖片'],
-      ['503', 'WD14 Worker 意外結束'],
+      ['503', 'WD14 Worker 意外結束', 'WORKER_ERROR'],
       ['504', 'WD14 推論逾時（120 秒）']
     ];
     const out = {};
-    for (const [k, msg] of cases) out[k] = fn(new Error(msg));
+    for (const [k, msg, code] of cases) {
+      const err = new Error(msg);
+      err.status = Number(k);
+      if (code) err.code = code;
+      out[k] = fn(err);
+    }
     out['429_raw'] = fn('同時反推的圖片太多，等一下再試');
     return out;
   }, RV_EXPLAIN_SRC);
@@ -84,8 +89,9 @@ async function waitError(cdp, timeoutMs = 30000) {
     mapped['413'].indexOf('圖片太大囉') >= 0, { got: mapped['413'] });
   check('W2c', '415 仍顯示「格式不行」提示',
     mapped['415'].indexOf('格式不行') >= 0, { got: mapped['415'] });
-  check('W2d', '503 仍顯示「反推服務沒回應」提示',
-    mapped['503'].indexOf('反推服務沒回應') >= 0, { got: mapped['503'] });
+  check('W2d', '503 (WORKER_ERROR) 顯示「反推服務沒回應」白話提示',
+    mapped['503'].indexOf('沒回應') >= 0 && mapped['503'].indexOf('F5') >= 0,
+    { got: mapped['503'] });
   check('W2e', '504 仍顯示「分析太久了」提示',
     mapped['504'].indexOf('分析太久了') >= 0, { got: mapped['504'] });
 
@@ -132,7 +138,7 @@ async function waitError(cdp, timeoutMs = 30000) {
   let ok = false;
   const t0 = Date.now();
   while (Date.now() - t0 < 120000) {
-    const n = await cdp.eval(() => document.querySelectorAll('#revGeneral .rev-tag').length);
+    const n = await cdp.eval(() => document.querySelectorAll('#revTags .rev-tag').length);
     if (n > 0) { ok = true; break; }
     await sleep(500);
   }

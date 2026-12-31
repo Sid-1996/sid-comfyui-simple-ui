@@ -6,6 +6,13 @@
 
 `python devtools/review_gate.py` 是提交前的唯讀檢查：語法、CI 測試登記漂移、doctor 文件一致性、`<script>` 載入順序、`*_START/*_END` 切片標記、敏感資訊／使用者資料掃描與變更風險提示。不啟動服務、不修改檔案；判據見 [`docs/code-review-standard.md`](../docs/code-review-standard.md)，流程見 [`docs/code-review-process.md`](../docs/code-review-process.md)。
 
+### CI 涵蓋範圍
+
+- `.github/workflows/ci.yml` 除純 Node／Python 單元測試外，另有 `windows-browser-e2e` job 跑三支自起隔離環境、無 GPU 的瀏覽器 E2E：`history_search_e2e_test.mjs`、`history_detail_e2e_test.mjs`、`history_compose_e2e_test.mjs`。三者各自使用隨機 Port、暫存 SQLite／`LOCALAPPDATA`／輸出資料夾與獨立 headless Chrome profile，不碰正式服務與使用者資料。
+- `cdp_lib.mjs` 預設使用 Windows 官方 Chrome 路徑，可用 `CHROME_PATH` 環境變數覆寫；需 Node 22+ 的內建 WebSocket，故該 job 固定 Node 24。
+- 其餘需本機真實模型／WD14／GPU 的 E2E 仍由 `review_gate.py` 以 INFO 清單提示，須人工在隔離環境驗收。
+- 2026-12-31 已在隔離輸出／`LOCALAPPDATA` 下以真實 ComfyUI 0.45.0（RTX 3060）＋WD14 Worker 跑完這 13 支，全數通過；全程未寫入正式 `D:\ComfyUI_output` 或正式 `%LOCALAPPDATA%\SidSimpleUI`。其中 `lora_ui_test.mjs` 的 Checkpoint 精確辨識需以 ComfyUI 的 embedded Python 啟動隔離 server（才能讀到 `folder_paths` 與本機檔案大小），且每次重跑前應重啟 server 以避免 300 秒 Civitai 快取讓 mock 請求計數落空；`wd14_*` 三支的標籤容器為 `#revTags`，反推結果預設不勾選（需點「選取目前顯示」再「加入目前提示詞」）。
+
 ## 先讀這段：測試環境不等於正式環境
 
 舊文件寫「全部用 CDP 驅動本機 Chrome」、「每支腳本都用獨立臨時 Chrome profile」、「前置條件：正式 `server.py`（7860）與 ComfyUI（8188）都要開著」——**這三句都不是全部測試的通用事實**。
@@ -28,6 +35,7 @@
 |---|---|---|---|
 | `prompt_core_test.mjs` | PromptEntry 14 欄位、品質詞、negative 解析、Composer 組裝；用 `vm` 載入 `prompt_core.js` | `node devtools/prompt_core_test.mjs` | 只需 Node；無服務、無 mock、無 port |
 | `wd14_preview_test.mjs` | 反推加入前的预览 planner（正規化、去重、不覆蓋既有文字） | `node devtools/wd14_preview_test.mjs` | 從 `app.js` 抽區段執行；無服務、無 GPU |
+| `shot_reverse_test.mjs` | 結果卡直接 WD14 反推：按鈕與主次分層、同源送圖、不改燈箱與既有動作、分析中／外部網址／過大／讀取失敗的防護 | `node devtools/shot_reverse_test.mjs` | 靜態檢查 + 從 `app.js` 抽 `reverseImageUrl` 與舞台點擊處理器於 `vm` 執行；無瀏覽器、無服務、無 GPU |
 | `tag_taxonomy_test.mjs` | 標籤分類體系一致性：粗分類 id 不得新增、`tag_categories.js` 的 MAP 值必須合法、`tags.js` CATS 每個標籤都有收錄且落在允許的粗分類、例外清單不得腐爛、中文名不得用英文佔位、成人向分類不得外流到 style／非成人粗分類 | `node devtools/tag_taxonomy_test.mjs` | 只讀 `tags.js`／`tag_categories.js`／`app.js`；無瀏覽器、無服務、無 GPU |
 
 ## 2. Prompt Composer／整合契約測試
@@ -138,7 +146,7 @@
 
 | 檔案 | 目的 | 執行命令 | 前置／隔離 |
 |---|---|---|---|
-| `lora_ui_test.mjs` | LoRA／Prompt／Workflow／歷史／Civitai UI 的完整隔離 E2E | `node devtools/lora_ui_test.mjs --ui http://127.0.0.1:7861 --mock http://127.0.0.1:18188 --mockcv http://127.0.0.1:18189 --capture <temp>\cap.jsonl` | 先起 mock ComfyUI(18188)、mock Civitai(18189)，再以 `COMFY_URL=http://127.0.0.1:18188 SIMPLE_UI_PORT=7861 python server.py` 起隔離 UI；**不連正式 7860/8188、不碰使用者 Chrome、無 GPU** |
+| `lora_ui_test.mjs` | LoRA／Prompt／Workflow／歷史／Civitai UI 的完整隔離 E2E | `node devtools/lora_ui_test.mjs --ui http://127.0.0.1:7861 --mock http://127.0.0.1:18188 --mockcv http://127.0.0.1:18189 --capture <temp>\cap.jsonl` | 先起 mock ComfyUI(18188)、mock Civitai(18189)，再以 `COMFY_URL=http://127.0.0.1:18188 SIMPLE_UI_PORT=7861 python server.py` 起隔離 UI；**不連正式 7860/8188、不碰使用者 Chrome、無 GPU**。第 18 項自設暫存 output root 並走 `/api/history/ingest` 注入合成歷史（不再寫 `ui.gallery`）；第 20 項 Checkpoint 精確辨識需本機 ComfyUI 的實際 checkpoint 檔案大小，否則 `/api/civitai/status` 回 `LOCAL_SIZE_UNAVAILABLE` |
 | `tag_stats_runner.mjs` | 統計／收藏／正規化／跨分頁的自動化驗收 | `node devtools/tag_stats_runner.mjs` | 獨立 profile（CDP port 9777）+ 7860；生成流程用 mock fetch，**無 GPU、不碰使用者 localStorage** |
 | `phase1_capture.mjs` | 1920×1080 截圖與三欄版面量測 | `node devtools/phase1_capture.mjs` | **連正式 7860** + 獨立 profile（CDP 9555）；只量版面 |
 | `phase1_generate.mjs` | 生成中／結果／燈箱的版面驗證 | `node devtools/phase1_generate.mjs` | **連正式 7860** + 獨立 profile（CDP 9444）；**會真實生成（GPU）** |

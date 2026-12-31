@@ -40,15 +40,15 @@ const injectFile = (cdp, b64, name) => cdp.eval((b64, name) => {
   await cdp.eval(() => { document.getElementById('revRun').click(); });
   let adultOk = false;
   for (let i = 0; i < 240; i++) {
-    const n = await cdp.eval(() => document.querySelectorAll('#revGeneral .rev-tag').length);
+    const n = await cdp.eval(() => document.querySelectorAll('#revTags .rev-tag').length);
     if (n > 0) { adultOk = true; break; }
     await sleep(500);
   }
   const adultInfo = await cdp.eval(() => ({
     rating: document.getElementById('revRating').textContent.trim(),
-    general: document.querySelectorAll('#revGeneral .rev-tag').length,
-    adultStyled: document.querySelectorAll('#revGeneral .rev-tag.adult').length,
-    names: [...document.querySelectorAll('#revGeneral .rev-tag')].slice(0, 8).map(b => b.dataset.name)
+    general: document.querySelectorAll('#revTags .rev-tag').length,
+    adultStyled: document.querySelectorAll('#revTags .rev-tag.adult').length,
+    names: [...document.querySelectorAll('#revTags .rev-tag')].slice(0, 8).map(b => b.dataset.name)
   }));
   check('A1', '成人向圖片在 UI 正常顯示且不被過濾',
     adultOk && adultInfo.general > 0 && adultInfo.rating.indexOf('explicit') >= 0, adultInfo);

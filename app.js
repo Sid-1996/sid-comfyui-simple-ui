@@ -1116,12 +1116,13 @@
       `<figure class="shot" data-i="${i}">
         <img src="${esc(it.url)}" alt="${esc(it.filename)}" loading="lazy">
         <div class="shot-actions">
-          <button type="button" data-act="zoom">放大</button>
-          <button type="button" data-act="dl">下載</button>
-          <button type="button" data-act="seed">同種子</button>
-          <button type="button" data-act="prompt"${hasPositiveSnapshot(it) ? "" : " disabled"} title="套用正向提示詞。來源：歷史圖片；寫入目前提示詞。替換正向標籤與補充描述，保留 Negative、LoRA 和生成設定。">正向套用</button>
-          <button type="button" data-act="restore"${hasPositiveSnapshot(it) ? "" : " disabled"} title="還原已保存的提示詞狀態。來源：歷史圖片；生成設定保留。">狀態還原</button>
-          <button type="button" data-act="del" class="danger">刪除</button>
+          <button type="button" class="act-primary" data-act="zoom">放大</button>
+          <button type="button" class="act-primary" data-act="dl">下載</button>
+          <button type="button" class="act-primary" data-act="reverse" title="直接用這張圖反推標籤（WD14，選用功能）；只會增量加入目前提示詞，不會覆蓋。">反推</button>
+          <button type="button" class="act-sub" data-act="seed">同種子</button>
+          <button type="button" class="act-sub" data-act="prompt"${hasPositiveSnapshot(it) ? "" : " disabled"} title="套用正向提示詞。來源：歷史圖片；寫入目前提示詞。替換正向標籤與補充描述，保留 Negative、LoRA 和生成設定。">正向套用</button>
+          <button type="button" class="act-sub" data-act="restore"${hasPositiveSnapshot(it) ? "" : " disabled"} title="還原已保存的提示詞狀態。來源：歷史圖片；生成設定保留。">狀態還原</button>
+          <button type="button" class="act-sub danger" data-act="del">刪除</button>
         </div>
         <figcaption class="shot-meta">${it.w}×${it.h} · 種子 ${it.seed}</figcaption>
       </figure>`
@@ -2044,9 +2045,10 @@
   }
   function closeCompare() { closeDialog($("compareView")); }
 
-  async function reverseLightboxImage() {
+  // 從同源圖片（結果卡或燈箱）直接送進既有 WD14 反推視窗；
+  // 不另建 API、不要求下載再上傳，beforeOpen 供燈箱先關掉自己。
+  async function reverseImageUrl(it, beforeOpen) {
     if (RV.running) { toast("正在分析圖片，請完成後再試。", "warn"); return; }
-    const it = S.lbList[S.lbIndex];
     if (!it || !it.url) return;
     let imageUrl;
     try {
@@ -2056,7 +2058,7 @@
       toast("無法讀取這張圖片，請先下載後從反推視窗選取。", "warn", 5000);
       return;
     }
-    closeLightbox();
+    if (beforeOpen) beforeOpen();
     openReverse();
     $("revError").hidden = true;
     $("revRun").disabled = true;
@@ -2075,6 +2077,14 @@
       rvError("讀取圖片失敗。請先下載後，從這個視窗選取圖片再試。");
       $("revStatus").textContent = "尚未載入圖片。";
     }
+  }
+
+  function reverseLightboxImage() {
+    return reverseImageUrl(S.lbList[S.lbIndex], closeLightbox);
+  }
+
+  function reverseShotImage(it) {
+    return reverseImageUrl(it);
   }
 
   function download(it) {
@@ -7297,6 +7307,7 @@
         const a = act.dataset.act;
         if (a === "zoom") openLightbox(lbList, lbI);
         if (a === "dl") download(it);
+        if (a === "reverse") reverseShotImage(it);
         if (a === "seed") reuseSeed(it);
         if (a === "prompt") reuseTextPrompt(it);
         if (a === "restore") reusePrompt(it);

@@ -12,33 +12,33 @@
         "scrollW": 1920,
         "clientW": 1920,
         "libFoot": {
-          "scrollH": 292,
-          "clientH": 292,
+          "scrollH": 146,
+          "clientH": 146,
           "rect": {
             "w": 478,
-            "h": 293,
+            "h": 147,
             "x": 25,
-            "y": 680
+            "y": 826
           }
         },
         "cats": {
-          "scrollH": 144,
-          "clientH": 144,
+          "scrollH": 83,
+          "clientH": 83,
           "rect": {
-            "w": 478,
-            "h": 144,
-            "x": 25,
-            "y": 147
+            "w": 404,
+            "h": 83,
+            "x": 62,
+            "y": 185
           }
         },
         "tags": {
-          "scrollH": 389,
-          "clientH": 389,
+          "scrollH": 549,
+          "clientH": 549,
           "rect": {
             "w": 478,
-            "h": 389,
+            "h": 549,
             "x": 25,
-            "y": 291
+            "y": 277
           }
         },
         "topbar": {
@@ -54,9 +54,9 @@
           "y": 992
         },
         "revBtn": {
-          "w": 92,
+          "w": 94,
           "h": 30,
-          "x": 1752,
+          "x": 1534,
           "y": 17
         }
       }
@@ -67,33 +67,33 @@
       "pass": true,
       "detail": {
         "libFoot": {
-          "scrollH": 292,
-          "clientH": 292,
+          "scrollH": 146,
+          "clientH": 146,
           "rect": {
             "w": 478,
-            "h": 293,
+            "h": 147,
             "x": 25,
-            "y": 680
+            "y": 826
           }
         },
         "cats": {
-          "scrollH": 144,
-          "clientH": 144,
+          "scrollH": 83,
+          "clientH": 83,
           "rect": {
-            "w": 478,
-            "h": 144,
-            "x": 25,
-            "y": 147
+            "w": 404,
+            "h": 83,
+            "x": 62,
+            "y": 185
           }
         },
         "tags": {
-          "scrollH": 389,
-          "clientH": 389,
+          "scrollH": 549,
+          "clientH": 549,
           "rect": {
             "w": 478,
-            "h": 389,
+            "h": 549,
             "x": 25,
-            "y": 291
+            "y": 277
           }
         }
       }
@@ -145,13 +145,13 @@
     },
     {
       "id": "F3",
-      "name": "點標籤可取消/選取",
+      "name": "點標籤可選取/取消",
       "pass": true,
       "detail": {
-        "before": true,
-        "after": false,
+        "before": false,
+        "after": true,
         "name": "1girl",
-        "restored": true
+        "restored": false
       }
     },
     {
@@ -162,7 +162,7 @@
         "off": 0,
         "on": 40,
         "total": 40,
-        "applyTextAfterNone": "加入提示詞（0）"
+        "applyTextAfterNone": "加入目前提示詞（0）"
       }
     },
     {
@@ -175,26 +175,33 @@
           "smile"
         ],
         "after": [
-          "1girl",
-          "smile",
           "solo",
-          "school uniform",
-          "indoors",
-          "window",
-          "long hair",
-          "blue eyes",
-          "classroom",
           "looking at viewer",
+          "1girl",
+          "long hair",
           "black hair",
+          "smile",
+          "blue eyes",
+          "blush",
+          "grin",
+          "school uniform",
           "serafuku",
           "skirt",
-          "sitting",
-          "blush",
-          "curtains",
+          "sailor_collar",
+          "short sleeves",
           "white shirt",
+          "shirt",
           "pleated skirt",
-          "grin",
+          "black_skirt",
+          "sitting",
+          "hand_on_own_face",
+          "hand_on_own_cheek",
           "sunlight",
+          "indoors",
+          "window",
+          "classroom",
+          "chair",
+          "curtains",
           "day"
         ]
       }
@@ -205,7 +212,7 @@
       "pass": true,
       "detail": {
         "before": "櫻花 夜晚",
-        "after": "櫻花 夜晚, desk, school desk, chair, sailor collar, tree, short sleeves, school chair, shirt, head rest, hand on own face, elbow rest, school, hand on own cheek, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt, black skirt"
+        "after": "櫻花 夜晚, desk, school desk, tree, school chair, head rest, elbow rest, school, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt"
       }
     },
     {
@@ -214,7 +221,7 @@
       "pass": true,
       "detail": {
         "ratingWord": "general",
-        "prompt": "1girl, smile, solo, school uniform, indoors, window, long hair, blue eyes, classroom, looking at viewer, black hair, serafuku, skirt, sitting, blush, curtains, white shirt, pleated skirt, grin, sunlight, day, cherry blossoms, night, desk, school desk, chair, sailor collar, tree, short sleeves, school chair, shirt, head rest, hand on own face, elbow rest, school, hand on own cheek, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt, black skirt"
+        "prompt": "solo, looking at viewer, 1girl, long hair, black hair, smile, blue eyes, blush, grin, school uniform, serafuku, skirt, sailor_collar, short sleeves, white shirt, shirt, pleated skirt, black_skirt, sitting, hand_on_own_face, hand_on_own_cheek, sunlight, indoors, window, classroom, chair, curtains, day, cherry blossoms, night, desk, school desk, tree, school chair, head rest, elbow rest, school, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt"
       }
     },
     {
@@ -230,10 +237,10 @@
       "name": "同一批標籤再加入一次不會重複",
       "pass": true,
       "detail": {
-        "countBefore": 21,
-        "countAfter": 21,
-        "posBefore": "櫻花 夜晚, desk, school desk, chair, sailor collar, tree, short sleeves, school chair, shirt, head rest, hand on own face, elbow rest, school, hand on own cheek, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt, black skirt",
-        "posAfter": "櫻花 夜晚, desk, school desk, chair, sailor collar, tree, short sleeves, school chair, shirt, head rest, hand on own face, elbow rest, school, hand on own cheek, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt, black skirt"
+        "countBefore": 28,
+        "countAfter": 28,
+        "posBefore": "櫻花 夜晚, desk, school desk, tree, school chair, head rest, elbow rest, school, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt",
+        "posAfter": "櫻花 夜晚, desk, school desk, tree, school chair, head rest, elbow rest, school, black sailor collar, red neckerchief, neckerchief, blue sailor collar, blue skirt"
       }
     },
     {
@@ -242,7 +249,7 @@
       "pass": true,
       "detail": {
         "goDisabled": false,
-        "sel": 21
+        "sel": 28
       }
     },
     {
@@ -251,10 +258,10 @@
       "pass": true,
       "detail": {
         "w": 1060,
-        "h": 578,
+        "h": 845,
         "x": 430,
-        "y": 251,
-        "bottom": 829,
+        "y": 118,
+        "bottom": 962,
         "right": 1490,
         "fitsViewport": true
       }

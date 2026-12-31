@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+// 預設用 Windows 官方 Chrome 路徑；CI 或其他發行版可用 CHROME_PATH 覆寫。
+export const CHROME = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export class CDP {

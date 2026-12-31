@@ -802,7 +802,7 @@ h1, h2, h3, p { margin: 0; }
 .shot:hover .shot-meta, .shot:focus-within .shot-meta { opacity: 1; }
 .shot-actions {
   position: absolute; top: 8px; right: 8px;
-  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 5px;
   max-width: calc(100% - 16px);
   opacity: 0; transform: translateY(-4px);
   transition: all var(--dur);
@@ -818,7 +818,21 @@ h1, h2, h3, p { margin: 0; }
   font: 500 var(--fs-sm)/1 var(--font);
   cursor: pointer;
 }
-.shot-actions button:hover { background: var(--accent-solid); border-color: var(--accent-solid); }
+/* 主要動作（放大／下載／反推）與次要動作分層；只改配色不改尺寸 */
+.shot-actions button.act-primary {
+  background: rgba(18, 18, 28, .88);
+  border-color: rgba(255, 255, 255, .3);
+}
+.shot-actions button.act-sub {
+  background: rgba(12, 12, 18, .6);
+  border-color: rgba(255, 255, 255, .12);
+  color: rgba(255, 255, 255, .84);
+}
+.shot-actions button:hover {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #fff;
+}
 .shot-actions button.danger:hover,
 .shot-actions button[data-act="del"]:hover {
   background: var(--err);

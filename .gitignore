@@ -9,6 +9,9 @@ logs/
 # CodeGraph index (local only)
 .codegraph/
 
+# WorkBuddy 工作區記憶（本機專案資料，不進公開 Repo）
+.workbuddy-ai/
+
 # OS / editor
 .DS_Store
 Thumbs.db

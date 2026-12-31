@@ -7,7 +7,7 @@
       "detail": {
         "rating": "內容分級：explicit（80%，只供參考）",
         "general": 62,
-        "adultStyled": 15,
+        "adultStyled": 18,
         "names": [
           "1girl",
           "breasts",
@@ -27,10 +27,10 @@
       "detail": {
         "results": 1,
         "goText": "生成",
-        "hist": 1,
-        "gen_seconds": 33,
+        "hist": 0,
+        "gen_seconds": 23,
         "revDuringGen": {
-          "ms": 11525,
+          "ms": 7924,
           "ok": true,
           "general": 40
         }
@@ -42,7 +42,7 @@
       "pass": true,
       "detail": {
         "revDuringGen": {
-          "ms": 11525,
+          "ms": 7924,
           "ok": true,
           "general": 40
         }
