@@ -133,10 +133,13 @@ try {
 
   const roots = await api(base, "GET", "/api/history/roots");
   // Windows 上 Node os.tmpdir() 可能給 8.3 短路徑（RUNNER~1），而後端 realpath() 給完整帳號名；
-  // 兩邊都 realpath + 大小寫不敏感比對，避免只在 CI 誤報找不到 root。
-  const outReal = fs.realpathSync(OUT).toLowerCase();
-  const root = (roots.json.roots || []).find(r => path.resolve(r.path).toLowerCase() === outReal);
-  check(root, "找不到隔離輸出資料夾的 root 候選");
+  // 用本次唯一暫存目錄名稱比對，避開 drive／大小寫／8.3 別名差異。
+  const marker = "/" + path.basename(TMP).toLowerCase() + "/outputs";
+  const root = (roots.json.roots || []).find(r =>
+    String(r.path || "").replace(/\\/g, "/").toLowerCase().endsWith(marker));
+  check(root, "找不到隔離輸出資料夾的 root 候選：" + JSON.stringify({
+    OUT, marker, paths: (roots.json.roots || []).map(r => r.path)
+  }));
   check((await api(base, "POST", "/api/history/roots/confirm", { root_id: root.root_id })).json.ok,
     "確認 root 失敗");
 
