@@ -151,7 +151,10 @@ try {
 
   // 確認輸出資料夾為歷史來源（只在自己的暫存資料夾）；沒確認前 ingest 只會進待送佇列
   const roots = await api(base, "GET", "/api/history/roots");
-  const root = (roots.json.roots || []).find(r => r.path === OUT);
+  // Windows 上 Node os.tmpdir() 可能給 8.3 短路徑（RUNNER~1），而後端 realpath() 給完整帳號名；
+  // 兩邊都 realpath + 大小寫不敏感比對，避免只在 CI 誤報找不到 root。
+  const outReal = fs.realpathSync(OUT).toLowerCase();
+  const root = (roots.json.roots || []).find(r => path.resolve(r.path).toLowerCase() === outReal);
   check(root, "找不到隔離輸出資料夾的 root 候選：" + JSON.stringify(roots.json).slice(0, 300));
   const conf = await api(base, "POST", "/api/history/roots/confirm", { root_id: root.root_id });
   check(conf.json.ok, "確認 root 失敗：" + JSON.stringify(conf.json));
